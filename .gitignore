@@ -1,0 +1,16 @@
+node_modules/
+.vite/
+.vitest-cache/
+coverage/
+playwright-report/
+test-results/
+output/playwright/*.png
+android/.gradle/
+android/build/
+android/app/build/
+ios/App/Pods/
+ios/App/DerivedData/
+*.log
+.env.local
+.env.*.local
+
