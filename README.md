@@ -21,7 +21,7 @@ La aplicación no necesita una cuenta ni un servidor para conservar el estado de
 ## Flujo implementado
 
 1. En el primer inicio se muestra “¿Qué zona quieres descargar?”.
-2. El usuario escribe una ciudad y un estado, provincia o comunidad; LLEGAMOS identifica el mapa disponible en su catálogo local.
+2. El usuario escribe una ciudad y un estado, provincia, comunidad o país; LLEGAMOS prueba primero el catálogo local y, si no encuentra la zona, realiza una búsqueda mundial puntual basada en OpenStreetMap para obtener ciudad, región, país y coordenadas.
 3. Como alternativa, se puede usar la ubicación del dispositivo o importar un paquete local. La descarga no depende de un GPS válido.
 3. El radio disponible es 20, 30 o 50 km; el área circular puede revisarse sobre el mapa real.
 4. Después de descargar una región, cada usuario puede tocar una calle del mapa, asignarle un nombre y guardar su parada personal dentro de esa región.
@@ -32,6 +32,7 @@ La aplicación no necesita una cuenta ni un servidor para conservar el estado de
 ## Límites conocidos de esta entrega
 
 - La previsualización usa Leaflet y teselas de OpenStreetMap con atribución para mostrar calles reales cuando existe conexión. Las paradas personales se guardan por región en el almacenamiento local. Estas teselas no son todavía el almacenamiento offline: el siguiente paso es servir paquetes vectoriales OSM/GTFS propios y validarlos antes de instalarlos.
+- La búsqueda mundial depende de conexión y usa una consulta puntual al geocodificador configurado; no es un catálogo offline mundial ni un autocompletado continuo.
 - La ubicación precisa sólo se usa para escoger la ciudad aproximada y no se envía a ningún servidor.
 - En una PWA el navegador expone el espacio disponible para el origen de la aplicación, no siempre el almacenamiento físico total del sistema. Para mostrar el espacio libre exacto de Android/iOS será necesario un adaptador nativo cuando se porte a Flutter o Capacitor.
 - No se puede afirmar todavía que las rutas urbanas y extraurbanas concretas de una ciudad estén incluidas: hace falta configurar una fuente legal de GTFS/OSM y el pipeline de paquetes.
