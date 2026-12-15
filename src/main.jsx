@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './styles.css';
+import { cancelNativeArrival, isNativeApp, nativeBackgroundGeolocation, nativeGeolocation, notifyNativeArrival, requestNativePermissions } from './native-permissions';
+import { DEFAULT_MAP_TILE_URL, getBackupMapTile } from './map-provider';
 
 const STORAGE_KEY = 'llegamos-regions-v1';
 const ACTIVE_KEY = 'llegamos-active-region-v1';
@@ -14,6 +16,8 @@ const snapRadiusFromMap = (distance, maxDistance) => {
 };
 const stopIconMarkup = () => '<span class="stop-pin-art" aria-hidden="true"><svg viewBox="0 0 40 48" focusable="false"><path d="M20 2C10.6 2 3 9.1 3 18c0 11.6 17 28 17 28s17-16.4 17-28C37 9.1 29.4 2 20 2Z" fill="#0b1722" stroke="#fff" stroke-width="2"/><circle cx="20" cy="18" r="10" fill="#ff9162"/><path d="M14 14h12c1.7 0 3 1.3 3 3v6H11v-6c0-1.7 1.3-3 3-3Zm-3 11h18v3H11zm4-14h2v3h-2zm8 0h2v3h-2z" fill="#0b1722"/><circle cx="15" cy="26" r="2" fill="#ff9162"/><circle cx="25" cy="26" r="2" fill="#ff9162"/></svg></span>';
 const createStopIcon = (draft = false) => L.divIcon({ className: `llegamos-stop-marker${draft ? ' draft' : ''}`, html: stopIconMarkup(), iconSize: [40, 48], iconAnchor: [20, 46], popupAnchor: [0, -42] });
+const userIconMarkup = () => '<span class="user-location-art" aria-hidden="true"><svg viewBox="0 0 52 52" focusable="false"><circle cx="26" cy="26" r="23" fill="#0b1722" stroke="#fff" stroke-width="3"/><circle cx="26" cy="26" r="17" fill="#ff9162"/><circle cx="26" cy="20" r="5" fill="#0b1722"/><path d="M16 37c1.7-7 5.2-10 10-10s8.3 3 10 10" fill="#0b1722"/><path d="M39 10l3 8-7-3z" fill="#fff"/></svg></span>';
+const createUserIcon = () => L.divIcon({ className: 'llegamos-user-marker', html: userIconMarkup(), iconSize: [52, 52], iconAnchor: [26, 26] });
 const CITIES = [
   { name: 'Madrid', province: 'Madrid', community: 'Comunidad de Madrid', lat: 40.4168, lon: -3.7038 },
   { name: 'Toledo', province: 'Toledo', community: 'Castilla-La Mancha', lat: 39.8628, lon: -4.0273 },
@@ -86,7 +90,10 @@ const findGeoJsonPoint = (value) => {
   return null;
 };
 
-const formatDate = (value) => new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(value));
+const formatDate = (value) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
+};
 const formatSize = (mb) => mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`;
 const estimate = (radius) => ({
   area: Math.PI * radius * radius,
@@ -99,7 +106,15 @@ const formatStorage = (bytes) => {
   while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
   return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 };
+const distanceBetween = (from, to) => {
+  const earthRadius = 6371000; const lat1 = Number(from.lat) * Math.PI / 180; const lat2 = Number(to.lat) * Math.PI / 180; const deltaLat = (Number(to.lat) - Number(from.lat)) * Math.PI / 180; const deltaLon = (Number(to.lon) - Number(from.lon)) * Math.PI / 180;
+  const a = Math.sin(deltaLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLon / 2) ** 2;
+  return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+const distanceLabel = meters => meters >= 1000 ? `${(meters / 1000).toFixed(meters >= 10000 ? 0 : 1)} km` : `${Math.max(0, Math.round(meters))} m`;
+const timeLabel = minutes => !Number.isFinite(minutes) ? 'calculando tiempo' : minutes < 1 ? '< 1 min' : `${Math.ceil(minutes)} min`;
 const storageState = (status, values = {}) => ({ status, usageBytes: 0, quotaBytes: 0, availableBytes: null, ...values });
+const isLocalHttpAddress = () => typeof window !== 'undefined' && window.location.protocol === 'http:' && (/^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname));
 const readDeviceStorage = async () => {
   if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return storageState('unsupported');
   try {
@@ -112,9 +127,30 @@ const readDeviceStorage = async () => {
 };
 const makeId = () => `region-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const stopLabel = count => `${count} ${count === 1 ? 'parada personal' : 'paradas personales'}`;
+const normalizeStoredRegion = item => {
+  const source = item && typeof item === 'object' ? item : {};
+  const radius = Number(source.radius);
+  return {
+    ...source,
+    id: source.id || makeId(),
+    city: String(source.city || source.name || 'Región importada'),
+    province: String(source.province || source.community || source.country || 'Región mundial'),
+    lat: Number.isFinite(Number(source.lat)) ? Number(source.lat) : 0,
+    lon: Number.isFinite(Number(source.lon)) ? Number(source.lon) : 0,
+    radius: RADIUS_OPTIONS.includes(radius) ? radius : 20,
+    size: Number.isFinite(Number(source.size)) ? Number(source.size) : 0,
+    status: source.status || 'Lista',
+    savedStops: Array.isArray(source.savedStops) ? source.savedStops : [],
+    routes: Number(source.routes) || 0,
+    stops: Number(source.stops) || 0,
+  };
+};
 
 function readRegions() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); } catch { return []; }
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    return Array.isArray(stored) ? stored.map(normalizeStoredRegion) : [];
+  } catch { return []; }
 }
 
 function App() {
@@ -147,7 +183,7 @@ function App() {
   const selectedEstimate = estimate(selectedRadius);
   const suggestions = CITIES.filter(item => `${item.name} ${item.province}`.toLowerCase().includes(query.toLowerCase())).slice(0, 4);
   const activeRegion = regions.find(item => item.id === activeId) || regions[0];
-  const filteredRegions = regions.filter(item => item.city.toLowerCase().includes(mapQuery.toLowerCase()));
+  const filteredRegions = regions.filter(item => String(item.city || '').toLowerCase().includes(mapQuery.toLowerCase()));
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(regions));
@@ -174,7 +210,16 @@ function App() {
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(registration => registration.update()).catch(() => {});
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/sw.js?v=8', { updateViaCache: 'none' }).then(registration => {
+      registration.addEventListener('updatefound', () => {
+        const worker = registration.installing;
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'activated' && navigator.serviceWorker.controller) window.location.reload();
+        });
+      });
+      return registration.update();
+    }).catch(() => {});
   }, []);
   const chooseCity = (item) => { setCity(item); setQuery(item?.name || ''); };
   const notify = (message, tone = 'normal') => setNotice({ message, tone });
@@ -183,15 +228,23 @@ function App() {
     if (selectedRadius < 1 || selectedRadius > 100) return notify('El radio debe estar entre 1 y 100 km.', 'warning');
     const currentStorage = await refreshStorage();
     const requiredBytes = selectedEstimate.size * 1000000;
-    if (currentStorage.status !== 'ready') return setModal({ type: 'storage-unavailable', requiredBytes });
-    if (currentStorage.availableBytes < requiredBytes) return setModal({ type: 'storage-insufficient', requiredBytes, storageInfo: currentStorage });
+    if (currentStorage.status !== 'ready') {
+      if (isLocalHttpAddress()) return setModal({ type: 'download', storageInfo: { ...currentStorage, status: 'local-http' } });
+      return setModal({ type: 'storage-unavailable', requiredBytes });
+    }
+    if (currentStorage.status === 'ready' && currentStorage.availableBytes < requiredBytes) return setModal({ type: 'storage-insufficient', requiredBytes, storageInfo: currentStorage });
     setModal({ type: 'download', storageInfo: currentStorage });
   };
   const beginDownload = async () => {
     const currentStorage = await refreshStorage();
     const requiredBytes = selectedEstimate.size * 1000000;
-    if (currentStorage.status !== 'ready') return setModal({ type: 'storage-unavailable', requiredBytes });
-    if (currentStorage.availableBytes < requiredBytes) return setModal({ type: 'storage-insufficient', requiredBytes, storageInfo: currentStorage });
+    if (currentStorage.status !== 'ready') {
+      if (!isLocalHttpAddress()) return setModal({ type: 'storage-unavailable', requiredBytes });
+    }
+    if (currentStorage.status === 'ready' && currentStorage.availableBytes < requiredBytes) return setModal({ type: 'storage-insufficient', requiredBytes, storageInfo: currentStorage });
+    if (isNativeApp()) {
+      try { const permissions = await requestNativePermissions(); if (permissions.location !== 'granted') notify('La ubicación es necesaria para calcular el aviso durante el recorrido.', 'warning'); } catch { notify('No se pudieron solicitar todos los permisos nativos.', 'warning'); }
+    }
     setModal(null); setProgress({ kind: 'download', value: 8, label: `Preparando ${city.name}` });
     let value = 8;
     const interval = setInterval(() => {
@@ -312,6 +365,10 @@ function App() {
   };
   const updateRegion = (id, patch) => setRegions(old => old.map(item => item.id === id ? { ...item, ...patch } : item));
   const addStopToRegion = (regionId, stop) => setRegions(old => old.map(item => item.id === regionId ? { ...item, savedStops: [...(Array.isArray(item.savedStops) ? item.savedStops : []), stop] } : item));
+  const configureStopAlert = (regionId, stopId, alert) => {
+    setRegions(old => old.map(item => item.id === regionId ? { ...item, savedStops: (Array.isArray(item.savedStops) ? item.savedStops : []).map(stop => stop.id === stopId ? { ...stop, alert } : stop) } : item));
+    notify('Aviso de llegada guardado.', 'success');
+  };
   const toggleRegionPause = (region) => {
     const paused = region.status === 'Pausada';
     updateRegion(region.id, { status: paused ? 'Lista' : 'Pausada' });
@@ -343,11 +400,11 @@ function App() {
     {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, radius, setRadius, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus }} /> : <>
       <AppHeader {...{ screen, setScreen, isOffline, regions, activeRegion, fileRef, importRegion }} />
       <main className="app-main">
-        {screen === 'home' ? <HomeScreenWithStops {...{ activeRegion, regions, setScreen, isOffline, addStopToRegion }} /> : <MapsScreen {...{ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }} />}
+        {screen === 'home' ? <HomeScreenWithStops {...{ activeRegion, regions, setScreen, isOffline, addStopToRegion, configureStopAlert, notify }} /> : <MapsScreen {...{ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }} />}
       </main>
     </>}
     {notice && <div className={`toast ${notice.tone}`} role="status"><span className="toast-dot" />{notice.message}</div>}
-    {modal?.type === 'download' && <ConfirmModal title="Descargar esta zona" close={() => setModal(null)} confirm={beginDownload} confirmText="Confirmar descarga"><p>Guardarás <strong>{city.name}, radio {selectedRadius} km</strong> en el almacenamiento privado de LLEGAMOS.</p><div className="confirm-stats"><span><b>{formatStorage(selectedEstimate.size * 1000000)}</b><small>descarga estimada</small></span><span><b>{formatStorage(modal.storageInfo?.availableBytes)}</b><small>disponible en el dispositivo</small></span><span><b>24</b><small>datos de mapa aprox.</small></span></div><p className="muted">Incluye calles, caminos, rutas urbanas y extraurbanas disponibles. No se inicia nada hasta que confirmes.</p></ConfirmModal>}
+    {modal?.type === 'download' && <ConfirmModal title="Descargar esta zona" close={() => setModal(null)} confirm={beginDownload} confirmText="Confirmar descarga"><p>Guardarás <strong>{city.name}, radio {selectedRadius} km</strong> en el almacenamiento privado de LLEGAMOS.</p><div className="confirm-stats"><span><b>{formatStorage(selectedEstimate.size * 1000000)}</b><small>descarga estimada</small></span><span><b>{formatStorage(modal.storageInfo?.availableBytes)}</b><small>{modal.storageInfo?.status === 'local-http' ? 'espacio no verificable en HTTP local' : 'disponible en el dispositivo'}</small></span><span><b>24</b><small>datos de mapa aprox.</small></span></div>{modal.storageInfo?.status === 'local-http' && <p className="muted">Estás probando desde una dirección HTTP local. El navegador móvil no permite consultar el espacio disponible en este modo; para una descarga real publicada usa HTTPS.</p>}<p className="muted">Incluye calles, caminos, rutas urbanas y extraurbanas disponibles. No se inicia nada hasta que confirmes.</p></ConfirmModal>}
     {modal?.type === 'storage-insufficient' && <ConfirmModal title="No hay espacio suficiente" close={() => setModal(null)} confirm={() => { setModal(null); notify('Libera espacio en el dispositivo y vuelve a intentarlo.', 'warning'); }} confirmText="Entendido"><p>Esta región necesita aproximadamente <strong>{formatStorage(modal.requiredBytes)}</strong>, pero LLEGAMOS sólo dispone de <strong>{formatStorage(modal.storageInfo?.availableBytes)}</strong> para almacenamiento local en este dispositivo.</p><p className="muted">Elimina mapas offline o libera espacio del teléfono antes de descargar.</p></ConfirmModal>}
     {modal?.type === 'storage-unavailable' && <ConfirmModal title="No se puede comprobar el espacio" close={() => setModal(null)} confirm={confirmDownload} confirmText="Volver a comprobar"><p>El navegador no ha permitido conocer el espacio disponible para LLEGAMOS. La descarga queda bloqueada hasta poder verificarlo.</p><p className="muted">Abre la aplicación como PWA en el móvil o utiliza un navegador compatible con almacenamiento web.</p></ConfirmModal>}
     {modal?.type === 'delete' && <ConfirmModal title="Eliminar región" close={() => setModal(null)} confirm={deleteRegion} confirmText="Eliminar del dispositivo" danger><p>Se eliminarán los datos offline de <strong>{modal.region.city}</strong>. Las demás regiones no cambiarán.</p></ConfirmModal>}
@@ -362,8 +419,8 @@ function RegionNameOnboarding({ city, locateMe, locationStatus, locationDetail, 
   const [locationQuery, setLocationQuery] = useState('');
   const canDownload = Boolean(city) && ['ready', 'manual'].includes(locationStatus);
   return <main className="onboarding">
-    <section className="intro-panel"><div className="intro-top"><Brand /><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe tu ciudad y su provincia, estado o comunidad. LLEGAMOS identificará el paquete de mapa disponible y lo dejará listo para usarlo sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Descarga sin Internet</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
-      <section className="setup-panel"><div className="setup-header"><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div><span className="step-count">1 <i>/</i> 1</span></div><div className="location-layout"><div className="location-form"><div className="region-search-card"><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" disabled={globalSearchStatus === 'searching'} onClick={() => identifyRegion(locationQuery, '')}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" onClick={locateMe}>Usar mi ubicación del dispositivo</button></div>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>Marca un radio o arrástralo sobre el mapa</small></span><strong>{selectedRadius} km</strong></div><div className="radius-grid">{RADIUS_OPTIONS.map(item => <button key={item} className={radius === item ? 'selected' : ''} onClick={() => setRadius(item)}>{item}<small>km</small></button>)}</div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? 'Descargar mapa para usar sin Internet' : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">La descarga sólo incluye la zona y el radio elegidos.</p>{regions.length > 0 && <button className="text-button" onClick={() => window.location.reload()}>Ver mis regiones offline <span>→</span></button>}<div className="import-row"><button className="text-button" onClick={() => fileRef.current?.click()}>Importar paquete de mapa</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} onRadiusTouch={city ? value => setRadius(value) : undefined} /></div></section>
+    <section className="intro-panel"><div className="intro-top"><Brand /><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe ciudad, región y país en un solo campo. LLEGAMOS identificará el mapa disponible y lo dejará listo para usarlo sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Descarga sin Internet</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
+      <section className="setup-panel"><div className="setup-header"><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div><span className="step-count">1 <i>/</i> 1</span></div><div className="location-layout"><div className="location-form"><div className="region-search-card"><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" disabled={globalSearchStatus === 'searching'} onClick={() => identifyRegion(locationQuery, '')}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" onClick={locateMe}>Usar mi ubicación del dispositivo</button></div>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>Vista previa con zoom táctil</small></span><strong>20 km</strong></div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? 'Descargar mapa para usar sin Internet' : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">La descarga sólo incluye la zona y el radio elegidos.</p>{regions.length > 0 && <button className="text-button" onClick={() => window.location.reload()}>Ver mis regiones offline <span>→</span></button>}<div className="import-row"><button className="text-button" onClick={() => fileRef.current?.click()}>Importar paquete de mapa</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} /></div></section>
   </main>;
 }
 
@@ -381,26 +438,56 @@ function Onboarding(props) {
   return <main className="onboarding"><section className="intro-panel"><div className="intro-top"><Brand /><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · preparar tu mapa</p><h1>Tu ciudad,<br /><em>contigo.</em></h1><p className="lead">Elige hasta dónde quieres viajar. LLEGAMOS guardará sólo esa zona para que tus paradas funcionen incluso en modo avión.</p><div className="promise-list"><span><b>01</b> Selecciona tu centro</span><span><b>02</b> Ajusta el radio</span><span><b>03</b> Descarga y viaja</span></div></div><p className="intro-foot">La ubicación se procesa en tu dispositivo y nunca sale de él.</p></section><section className="setup-panel"><div className="setup-header"><div><p className="eyebrow">Zona de transporte</p><h2>Selecciona tu zona de transporte</h2></div><span className="step-count">1 <i>/</i> 1</span></div><div className="location-layout"><div className="location-form"><button className="locate-button" onClick={locateMe}><span className="target-icon">⌾</span><span><strong>Usar mi ubicación</strong><small>Detectar ciudad aproximada con GPS</small></span><span className="arrow">↗</span></button><div className="or-line"><span>o busca manualmente</span></div><label className="search-box"><span>⌕</span><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Ciudad o municipio" aria-label="Buscar ciudad" /></label>{query && !city && <div className="suggestions">{suggestions.map(item => <button key={item.name} onClick={() => chooseCity(item)}><span className="city-pin">•</span><span><b>{item.name}</b><small>{item.province}</small></span><span>↗</span></button>)}{!suggestions.length && <p>No encontramos esa ciudad. Prueba otra búsqueda.</p>}</div>}{city && <div className="chosen-city"><span className="city-pin large">•</span><span><small>Centro seleccionado</small><b>{city.name}</b></span><button onClick={() => { props.chooseCity(null); setQuery(''); }} aria-label="Cambiar ciudad">Cambiar</button></div>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>Alrededor del centro elegido</small></span><strong>{selectedRadius} km</strong></div><div className="radius-grid">{RADIUS_OPTIONS.map(item => <button key={item} className={radius === item ? 'selected' : ''} onClick={() => setRadius(item)}>{item}<small>km</small></button>)}<button className={radius === 'custom' ? 'selected custom' : 'custom'} onClick={() => setRadius('custom')}>＋<small>Personalizado</small></button></div>{radius === 'custom' && <div className="custom-input"><input type="number" min="1" max="100" value={customRadius} onChange={event => setCustomRadius(event.target.value)} placeholder="Ej. 12" /><span>kilómetros</span></div>}</div><button className="download-button" disabled={!city} onClick={confirmDownload}><span>Descargar esta región</span><span className="download-arrow">↓</span></button><p className="download-note">Podrás revisar el tamaño antes de confirmar.</p>{regions.length > 0 && <button className="text-button" onClick={() => window.location.reload()}>Ver mis regiones offline <span>→</span></button>}<div className="import-row"><button className="text-button" onClick={() => fileRef.current?.click()}>Importar paquete local</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} onPick={() => chooseCity(city || CITIES[0])} /></div></section></main>;
 }
 
-function CoverageMap({ city, selectedRadius, selectedEstimate, onPick, onRadiusTouch, stops = [], draftStop = null, stopPicking = false, onStopPick }) {
-  const mapNodeRef = useRef(null); const mapRef = useRef(null); const circleRef = useRef(null); const markerRef = useRef(null); const stopMarkersRef = useRef([]); const draftMarkerRef = useRef(null);
+function CoverageMap({ city, selectedRadius, selectedEstimate, onPick, onRadiusTouch, stops = [], draftStop = null, stopPicking = false, onStopPick, userPosition = null, demoMode = false }) {
+  const mapNodeRef = useRef(null); const mapRef = useRef(null); const circleRef = useRef(null); const markerRef = useRef(null); const stopMarkersRef = useRef([]); const draftMarkerRef = useRef(null); const userMarkerRef = useRef(null);
+  const [visibleRadius, setVisibleRadius] = useState(selectedRadius); const [visibleArea, setVisibleArea] = useState(selectedEstimate.area); const suppressScaleUpdateRef = useRef(true);
+  const radiusTouchRef = useRef(onRadiusTouch); const stopPickRef = useRef(onStopPick); radiusTouchRef.current = onRadiusTouch; stopPickRef.current = onStopPick;
   useEffect(() => {
     if (!mapNodeRef.current || mapRef.current || !city?.lat || !city?.lon) return undefined;
     const map = L.map(mapNodeRef.current, { zoomControl: true, attributionControl: true, minZoom: 5, maxZoom: 18 }).setView([city.lat, city.lon], 10);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors', maxZoom: 19 }).addTo(map);
+    let activeTileLayer = L.tileLayer(DEFAULT_MAP_TILE_URL, { attribution: '© OpenStreetMap contributors', maxZoom: 19 }).addTo(map);
+    const backupTile = getBackupMapTile(); let backupActivated = false;
+    const handleTileError = () => { if (!backupTile || backupActivated) return; backupActivated = true; activeTileLayer.remove(); activeTileLayer = L.tileLayer(backupTile.url, { attribution: backupTile.attribution, maxZoom: 19 }).addTo(map); };
+    activeTileLayer.on('tileerror', handleTileError);
     mapRef.current = map;
-    return () => { map.remove(); mapRef.current = null; circleRef.current = null; markerRef.current = null; };
+    return () => { activeTileLayer.off('tileerror', handleTileError); map.remove(); mapRef.current = null; circleRef.current = null; markerRef.current = null; userMarkerRef.current = null; };
   }, [city?.lat, city?.lon]);
+  useEffect(() => {
+    const map = mapRef.current; if (!map) return undefined;
+    const updateVisibleScale = () => {
+      if (suppressScaleUpdateRef.current) return;
+      const bounds = map.getBounds(); const center = map.getCenter();
+      const distances = [
+        map.distance(center, L.latLng(bounds.getNorth(), center.lng)),
+        map.distance(center, L.latLng(bounds.getSouth(), center.lng)),
+        map.distance(center, L.latLng(center.lat, bounds.getEast())),
+        map.distance(center, L.latLng(center.lat, bounds.getWest())),
+      ];
+      const radiusKm = Math.max(0.1, Math.min(...distances) / 1000);
+      const roundedRadius = radiusKm >= 10 ? Math.round(radiusKm) : radiusKm >= 1 ? Number(radiusKm.toFixed(1)) : Number(radiusKm.toFixed(2));
+      setVisibleRadius(roundedRadius); setVisibleArea(Math.PI * radiusKm * radiusKm);
+    };
+    setVisibleRadius(selectedRadius); setVisibleArea(selectedEstimate.area);
+    map.on('zoom', updateVisibleScale);
+    return () => map.off('zoom', updateVisibleScale);
+  }, [city?.lat, city?.lon, selectedRadius, selectedEstimate.area]);
   useEffect(() => {
     const map = mapRef.current; if (!map || !city?.lat || !city?.lon) return;
     const center = [city.lat, city.lon];
     circleRef.current?.remove(); markerRef.current?.remove();
-    circleRef.current = L.circle(center, { radius: selectedRadius * 1000, color: '#e77146', weight: 2, fillColor: '#ff9162', fillOpacity: 0.18 }).addTo(map);
-    markerRef.current = L.marker(center, { icon: L.divIcon({ className: 'llegamos-marker', html: '<span>⌖</span>', iconSize: [36, 36], iconAnchor: [18, 30] }) }).addTo(map);
-    map.whenReady(() => {
-      if (!circleRef.current || !mapRef.current) return;
+    circleRef.current = null; markerRef.current = null;
+    const fitPreview = () => {
+      if (!mapRef.current) return;
       map.invalidateSize();
-      map.fitBounds(circleRef.current.getBounds(), { padding: [18, 18], animate: false });
-    });
+      const latitudeDelta = selectedRadius / 111;
+      const longitudeDelta = selectedRadius / (111 * Math.max(0.2, Math.cos(city.lat * Math.PI / 180)));
+      suppressScaleUpdateRef.current = true;
+      map.fitBounds([[city.lat - latitudeDelta, city.lon - longitudeDelta], [city.lat + latitudeDelta, city.lon + longitudeDelta]], { padding: [0, 0], animate: false });
+      window.setTimeout(() => { suppressScaleUpdateRef.current = false; }, 0);
+    };
+    map.whenReady(fitPreview);
+    const previewTimer = window.setTimeout(fitPreview, 120);
+    return () => window.clearTimeout(previewTimer);
   }, [city?.lat, city?.lon, selectedRadius]);
   useEffect(() => {
     const map = mapRef.current; if (!map) return;
@@ -425,9 +512,16 @@ function CoverageMap({ city, selectedRadius, selectedEstimate, onPick, onRadiusT
     return () => { marker.remove(); if (draftMarkerRef.current === marker) draftMarkerRef.current = null; };
   }, [draftStop, city?.lat, city?.lon]);
   useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !userPosition) { userMarkerRef.current?.remove(); userMarkerRef.current = null; return; }
+    if (!userMarkerRef.current) userMarkerRef.current = L.marker([userPosition.lat, userPosition.lon], { icon: createUserIcon(), zIndexOffset: 2000, keyboard: false }).addTo(map);
+    else userMarkerRef.current.setLatLng([userPosition.lat, userPosition.lon]);
+    userMarkerRef.current.bindTooltip('Tu ubicación en tiempo real', { direction: 'top', offset: [0, -25], opacity: 0.95 });
+  }, [userPosition?.lat, userPosition?.lon, city?.lat, city?.lon]);
+  useEffect(() => {
     const map = mapRef.current; if (!map || (!onRadiusTouch && !onStopPick) || !city?.lat || !city?.lon) return undefined;
     const handleMapTap = event => {
-      if (stopPicking && onStopPick) return onStopPick({ lat: event.latlng.lat, lon: event.latlng.lng });
+      if (stopPicking && onStopPick) return;
       if (!onRadiusTouch) return;
       const distance = map.distance([city.lat, city.lon], event.latlng);
       const maxDistance = Math.max(20000, map.getBounds().getNorthEast().distanceTo(map.getCenter()));
@@ -436,28 +530,157 @@ function CoverageMap({ city, selectedRadius, selectedEstimate, onPick, onRadiusT
     map.on('click', handleMapTap);
     return () => map.off('click', handleMapTap);
   }, [city?.lat, city?.lon, onRadiusTouch, onStopPick, stopPicking]);
+  useEffect(() => {
+    const map = mapRef.current; const container = map?.getContainer();
+    if (!map || !container || (!radiusTouchRef.current && !stopPickRef.current)) return undefined;
+    let gesture = null; let pressTimer = null;
+    const pointFromEvent = event => {
+      const source = event.touches?.[0] || event.changedTouches?.[0] || event;
+      if (!source || !Number.isFinite(source.clientX) || !Number.isFinite(source.clientY)) return null;
+      const rect = container.getBoundingClientRect();
+      return map.containerPointToLatLng([source.clientX - rect.left, source.clientY - rect.top]);
+    };
+    const clearGesture = () => { if (pressTimer) window.clearTimeout(pressTimer); pressTimer = null; if (radiusTouchRef.current) map.dragging.enable(); gesture = null; };
+    const startGesture = event => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (event.target?.closest?.('.leaflet-control')) return;
+      const point = pointFromEvent(event); if (!point) return;
+      gesture = { start: point, last: point, moved: false, longPressed: false };
+      if (radiusTouchRef.current) map.dragging.disable();
+      if (stopPickRef.current) pressTimer = window.setTimeout(() => {
+        if (!gesture || gesture.moved) return;
+        gesture.longPressed = true;
+        stopPickRef.current({ lat: gesture.last.lat, lon: gesture.last.lng });
+      }, 1000);
+    };
+    const moveGesture = event => {
+      if (!gesture) return;
+      const point = pointFromEvent(event); if (!point) return;
+      gesture.last = point;
+      if (map.distance(gesture.start, point) > 18) { gesture.moved = true; if (pressTimer) window.clearTimeout(pressTimer); pressTimer = null; }
+      if (radiusTouchRef.current) {
+        const distance = map.distance([city.lat, city.lon], point);
+        const maxDistance = Math.max(20000, map.getBounds().getNorthEast().distanceTo(map.getCenter()));
+        radiusTouchRef.current(snapRadiusFromMap(distance, maxDistance));
+      }
+    };
+    const endGesture = event => { if (gesture?.longPressed) event.preventDefault?.(); clearGesture(); };
+    container.addEventListener('pointerdown', startGesture, { passive: false });
+    container.addEventListener('pointermove', moveGesture, { passive: false });
+    container.addEventListener('pointerup', endGesture, { passive: false });
+    container.addEventListener('pointercancel', clearGesture, { passive: false });
+    return () => { clearGesture(); container.removeEventListener('pointerdown', startGesture); container.removeEventListener('pointermove', moveGesture); container.removeEventListener('pointerup', endGesture); container.removeEventListener('pointercancel', clearGesture); };
+  }, [city?.lat, city?.lon]);
   if (!city?.lat || !city?.lon) return <div className="coverage-map"><div className="map-toolbar"><span className="map-status"><i /> esperando un mapa real</span><span>norte ↑</span></div><div className="map-empty"><span>⌖</span><b>Identifica una zona</b><small>La vista real aparecerá aquí</small></div></div>;
-  return <div className="coverage-map real-map"><div className="map-toolbar"><span className="map-status"><i /> mapa real · {city.name}</span><span>{stopPicking ? 'toca el mapa para fijar la parada' : onRadiusTouch ? 'toca para ajustar el radio' : 'acerca el mapa para ver calles'}</span></div><div className="leaflet-map" ref={mapNodeRef} /><div className="map-caption"><span><b>{city.name}</b><small>{selectedEstimate.area.toFixed(1)} km² · radio {selectedRadius} km · {stopLabel(stops.length)}</small></span><span className="map-legend"><i className="legend-road" /> calles <i className="legend-route" /> rutas</span></div></div>;
+  return <div className="coverage-map real-map"><div className="map-toolbar"><span className="map-status"><i /> mapa real · {city.name}</span><span>{demoMode ? 'seguimiento simulado' : stopPicking ? 'mantén pulsado 1 segundo para fijar la parada' : onRadiusTouch ? 'arrastra para ajustar el radio' : 'mantén pulsado para añadir una parada'}</span></div><div className={`leaflet-map ${onRadiusTouch ? 'radius-touch-map' : ''}`} ref={mapNodeRef} style={{ height: '396px', width: '100%' }} /><div className="map-caption"><span><b>{city.name}</b><small>{visibleArea.toFixed(1)} km² · radio {visibleRadius} km · {stopLabel(stops.length)}</small></span><span className="map-legend"><i className="legend-road" /> calles <i className="legend-route" /> rutas</span></div></div>;
 }
 
 function AppHeader({ screen, setScreen, isOffline, activeRegion, regions, fileRef, importRegion }) { return <header className="app-header"><button className="mobile-brand" onClick={() => setScreen('home')}><Brand compact /></button><nav><button className={screen === 'home' ? 'active' : ''} onClick={() => setScreen('home')}><span>⌂</span> Inicio</button><button className={screen === 'maps' ? 'active' : ''} onClick={() => setScreen('maps')}><span>◫</span> Mapas offline <b>{regions.length}</b></button></nav><div className="header-right"><span className={`connection ${isOffline ? 'offline' : ''}`}><i /> {isOffline ? 'sin conexión' : 'funciona offline'}</span><button className="header-region" onClick={() => setScreen('maps')}><span className="mini-pin">•</span><span><small>Región activa</small><b>{activeRegion?.city || 'Sin región'}</b></span><span>⌄</span></button><button className="avatar">L</button></div></header>; }
 
-function HomeScreenWithStops({ activeRegion, setScreen, isOffline, addStopToRegion }) {
-  const [stopPicking, setStopPicking] = useState(false); const [draftStop, setDraftStop] = useState(null); const [stopName, setStopName] = useState(''); const savedStops = Array.isArray(activeRegion?.savedStops) ? activeRegion.savedStops : [];
-  const startStop = () => { setDraftStop(null); setStopName(''); setStopPicking(true); };
-  const pickStop = point => { setStopPicking(false); setDraftStop(point); };
-  const saveStop = () => { if (!stopName.trim() || !draftStop || !activeRegion) return; addStopToRegion(activeRegion.id, { id: makeId(), name: stopName.trim(), lat: draftStop.lat, lon: draftStop.lon }); setDraftStop(null); setStopName(''); };
-  return <div className="home-screen"><div className="home-intro"><div><p className="eyebrow">Tu mapa está preparado</p><h1>Viaja tranquilo,<br /><em>llega a tiempo.</em></h1><p className="lead">Personaliza tu región con tus propias paradas. Sólo tú decides el nombre y el punto que guardarás.</p><button className="primary-cta" onClick={startStop}>{stopPicking ? 'Toca el mapa' : 'Añadir parada'} <span>＋</span></button>{stopPicking && <p className="placing-hint">Toca una calle o parada en el mapa para fijar el punto.</p>}{draftStop && <div className="stop-editor"><label>Nombre de la parada<input autoFocus value={stopName} onChange={event => setStopName(event.target.value)} placeholder="Ej. Parada de casa" /></label><small>{draftStop.lat.toFixed(5)}, {draftStop.lon.toFixed(5)}</small><div><button className="primary-cta" onClick={saveStop} disabled={!stopName.trim()}>Guardar parada</button><button className="text-button" onClick={() => setDraftStop(null)}>Cancelar</button></div></div>}</div><div className="home-map"><CoverageMap city={{ name: activeRegion?.city, lat: activeRegion?.lat, lon: activeRegion?.lon }} selectedRadius={activeRegion?.radius || 20} selectedEstimate={estimate(activeRegion?.radius || 20)} stops={savedStops} draftStop={draftStop} stopPicking={stopPicking} onStopPick={pickStop} /><div className="map-lock">▣ <span>{isOffline ? 'mapa guardado en el dispositivo' : 'mapa de la región activa'}</span></div></div></div><div className="home-grid"><section className="next-card"><div className="card-kicker"><span className="status-dot" /> paradas personales · {savedStops.length}</div><h2>Tus lugares<br />habituales</h2>{savedStops.length ? <div className="saved-stop-list">{savedStops.map(stop => <div key={stop.id}><span>●</span><b>{stop.name}</b><small>{stop.lat.toFixed(3)}, {stop.lon.toFixed(3)}</small></div>)}</div> : <p>Añade una parada tocando el mapa y ponle un nombre para reconocerla.</p>}<button className="outline-cta" onClick={startStop}>Añadir otra parada <span>＋</span></button></section><section className="region-summary"><div className="card-heading"><span><p className="eyebrow">Región activa</p><h3>{activeRegion?.city || 'Sin región'}</h3></span><button className="kebab" onClick={() => setScreen('maps')}>•••</button></div><div className="summary-line"><span>Radio descargado <b>{activeRegion?.radius} km</b></span><span>Actualizada <b>{activeRegion ? formatDate(activeRegion.updatedAt) : '—'}</b></span></div><div className="offline-banner"><span>✦</span><div><b>Lista para modo avión</b><small>{activeRegion?.routes || 0} rutas · {activeRegion?.stops || 0} datos · {formatSize(activeRegion?.size || 0)}</small></div><span className="check">✓</span></div></section></div><section className="home-bottom"><div><span className="eyebrow">Sin registro, sin rastreo</span><p>Tus paradas personalizadas se guardan sólo dentro de esta región.</p></div><button className="text-button" onClick={() => setScreen('maps')}>Gestionar regiones offline →</button></section></div>;
+const STOP_ALERT_CHANNELS = [
+  { id: 'sound', label: 'Sonido', icon: '◖' },
+  { id: 'vibration', label: 'Vibración', icon: '≋' },
+  { id: 'lights', label: 'Luces', icon: '✦' },
+  { id: 'text', label: 'Texto', icon: '▤' },
+];
+
+function StopAlertModal({ stops, selectedStopId, selectStop, alertMode, setAlertMode, alertValue, setAlertValue, alertChannels, toggleChannel, close, save, startStop }) {
+  const presets = alertMode === 'time' ? [5, 10, 15, 30] : [100, 250, 500, 1000];
+  const hasSelection = Boolean(selectedStopId);
+  const validValue = Number(alertValue) > 0;
+  return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="stop-alert-title"><div className="modal stop-alert-modal"><button className="modal-close" onClick={close} aria-label="Cerrar">×</button><p className="eyebrow">Aviso de llegada</p><h2 id="stop-alert-title">Selecciona tu parada</h2><p className="modal-intro">Elige una parada guardada previamente en el mapa descargado de tu región.</p>{stops.length ? <div className="stop-choice-list">{stops.map(stop => <button key={stop.id} type="button" className={`stop-choice ${selectedStopId === stop.id ? 'selected' : ''}`} onClick={() => selectStop(stop.id)} aria-pressed={selectedStopId === stop.id}><span className="stop-choice-icon">●</span><span><b>{stop.name}</b><small>{stop.lat.toFixed(5)}, {stop.lon.toFixed(5)}</small></span><span className="stop-choice-check">{selectedStopId === stop.id ? '✓' : ''}</span></button>)}</div> : <div className="stop-empty"><span className="stop-empty-icon">⌖</span><b>Aún no hay paradas guardadas</b><p>Mantén pulsado el mapa durante un segundo para guardar una parada con nombre.</p><button className="text-button" onClick={startStop}>Guardar una parada en el mapa ↗</button></div>}{stops.length > 0 && <><div className="alert-config"><p className="alert-title">Avísame antes de llegar</p><div className="alert-mode" role="group" aria-label="Tipo de aviso"><button type="button" className={alertMode === 'time' ? 'selected' : ''} onClick={() => setAlertMode('time')}>Tiempo</button><button type="button" className={alertMode === 'distance' ? 'selected' : ''} onClick={() => setAlertMode('distance')}>Distancia</button></div><label className="alert-value"><span>{alertMode === 'time' ? 'Minutos antes' : 'Metros antes'}</span><span className="alert-value-input"><input type="number" min="1" step="1" value={alertValue} onChange={event => setAlertValue(event.target.value)} aria-label={alertMode === 'time' ? 'Minutos antes de llegar' : 'Metros antes de llegar'} /><small>{alertMode === 'time' ? 'min' : 'm'}</small></span></label><div className="alert-presets">{presets.map(item => <button type="button" key={item} className={Number(alertValue) === item ? 'selected' : ''} onClick={() => setAlertValue(item)}>{item}{alertMode === 'time' ? ' min' : ' m'}</button>)}</div><fieldset className="alert-channels"><legend>Cómo quieres recibir el aviso</legend><p>Selecciona dos o más opciones.</p><div className="alert-channel-grid">{STOP_ALERT_CHANNELS.map(channel => <label key={channel.id} className={`alert-channel ${alertChannels.includes(channel.id) ? 'selected' : ''}`}><input type="checkbox" checked={alertChannels.includes(channel.id)} onChange={() => toggleChannel(channel.id)} /><span className="alert-channel-icon">{channel.icon}</span><b>{channel.label}</b><i>{alertChannels.includes(channel.id) ? '✓' : ''}</i></label>)}</div></fieldset></div><div className="modal-actions"><button className="secondary-cta" onClick={close}>Cancelar</button><button className="primary-cta" onClick={save} disabled={!hasSelection || !validValue || alertChannels.length < 2}>Guardar aviso <span>↗</span></button></div></>}</div></div>;
 }
 
-function HomeScreen({ activeRegion, regions, setScreen, isOffline, setModal }) { return <div className="home-screen"><div className="home-intro"><div><p className="eyebrow">Tu mapa está preparado</p><h1>Viaja tranquilo,<br /><em>llega a tiempo.</em></h1><p className="lead">Activa una alarma cuando subas al transporte y te avisaremos antes de tu parada. Todo ocurre aquí, en tu teléfono.</p><button className="primary-cta" onClick={() => setModal({ type: 'coming' })}>Elegir parada <span>↗</span></button></div><div className="home-map"><CoverageMap city={{ name: activeRegion?.city, lat: activeRegion?.lat, lon: activeRegion?.lon }} selectedRadius={activeRegion?.radius || 20} selectedEstimate={estimate(activeRegion?.radius || 20)} /><div className="map-lock">▣ <span>datos guardados en el dispositivo</span></div></div></div><div className="home-grid"><section className="next-card"><div className="card-kicker"><span className="status-dot" /> listo para empezar</div><h2>¿A qué parada<br />quieres llegar?</h2><p>Guarda tus paradas habituales y tendrás el aviso a un toque.</p><button className="outline-cta" onClick={() => setModal({ type: 'coming' })}>Añadir una parada <span>＋</span></button></section><section className="region-summary"><div className="card-heading"><span><p className="eyebrow">Región activa</p><h3>{activeRegion?.city || 'Sin región'}</h3></span><button className="kebab" onClick={() => setScreen('maps')}>•••</button></div><div className="summary-line"><span>Radio descargado <b>{activeRegion?.radius} km</b></span><span>Actualizada <b>{activeRegion ? formatDate(activeRegion.updatedAt) : '—'}</b></span></div><div className="offline-banner"><span>✦</span><div><b>Lista para modo avión</b><small>{activeRegion?.routes || 0} rutas · {activeRegion?.stops || 0} paradas · {formatSize(activeRegion?.size || 0)}</small></div><span className="check">✓</span></div></section></div><section className="home-bottom"><div><span className="eyebrow">Sin registro, sin rastreo</span><p>Tu historial y tus paradas permanecen en este dispositivo.</p></div><button className="text-button" onClick={() => setScreen('maps')}>Gestionar regiones offline →</button></section></div>; }
+const DEMO_STAGES = [
+  { title: 'En ruta hacia Parada de casa', detail: 'Tu ubicación se actualiza en tiempo real', distance: '1,8 km', time: '6 min' },
+  { title: 'Te estás acercando', detail: 'La distancia y el tiempo se recalculan', distance: '900 m', time: '3 min' },
+  { title: 'Aviso activado', detail: 'Sonido · vibración · luces · texto', distance: '500 m', time: '2 min' },
+  { title: 'Último tramo', detail: 'El aviso permanece visible mientras avanzas', distance: '180 m', time: '< 1 min' },
+  { title: 'Has llegado', detail: 'La parada seleccionada está aquí', distance: '0 m', time: '0 min' },
+];
+
+function RouteDemoModal({ cityName = 'Madrid', close }) {
+  const [step, setStep] = useState(0); const [playing, setPlaying] = useState(true); const stage = DEMO_STAGES[step]; const progress = step / (DEMO_STAGES.length - 1); const baseCity = CITIES.find(item => item.name.toLowerCase() === cityName.toLowerCase()) || { name: cityName, lat: 40.4168, lon: -3.7038 }; const demoStop = { id: 'demo-stop', name: 'Parada de casa', lat: baseCity.lat + 0.016, lon: baseCity.lon + 0.012 }; const demoPosition = { lat: baseCity.lat + (demoStop.lat - baseCity.lat) * progress, lon: baseCity.lon + (demoStop.lon - baseCity.lon) * progress };
+  useEffect(() => { if (!playing) return undefined; const timer = window.setInterval(() => setStep(old => old >= DEMO_STAGES.length - 1 ? 0 : old + 1), 1500); return () => window.clearInterval(timer); }, [playing]);
+  const playDemoSound = () => { try { const AudioContext = window.AudioContext || window.webkitAudioContext; if (!AudioContext) return; const context = new AudioContext(); const oscillator = context.createOscillator(); const gain = context.createGain(); oscillator.type = 'sine'; oscillator.frequency.value = 880; gain.gain.setValueAtTime(0.001, context.currentTime); gain.gain.exponentialRampToValueAtTime(0.22, context.currentTime + 0.03); gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.8); oscillator.connect(gain); gain.connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + 0.82); oscillator.onended = () => context.close(); } catch { /* el navegador puede bloquear audio */ } };
+  return <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="route-demo-title"><div className="demo-modal"><button className="modal-close" onClick={close} aria-label="Cerrar">×</button><div className="demo-kicker"><span className="demo-live-dot" /> demostración provisional · simulada</div><h2 id="route-demo-title">Así se verá tu recorrido</h2><p className="demo-lead">Esta vista utiliza el mapa real de la región y mueve una posición simulada para mostrar el funcionamiento.</p><div className="demo-video-frame"><div className="demo-video-top"><span>mapa real offline · {cityName}</span><b>{playing ? '● EN VIVO' : 'Ⅱ PAUSA'}</b></div><div className="demo-real-map"><CoverageMap city={baseCity} selectedRadius={20} selectedEstimate={estimate(20)} stops={[demoStop]} userPosition={demoPosition} demoMode /></div><div className={`demo-alert-strip ${step >= 2 ? 'active' : ''}`}><span>{step >= 2 ? '✓' : '•'}</span><span>{stage.title}</span><b>{stage.distance}</b><b>{stage.time}</b></div></div><div className="demo-stage-copy"><b>{stage.title}</b><small>{stage.detail}</small></div><div className="demo-timeline"><span style={{ width: `${progress * 100}%` }} /></div><div className="demo-controls"><button className="secondary-cta" onClick={() => setPlaying(old => !old)}>{playing ? 'Pausar' : 'Reproducir'}</button><button className="text-button" onClick={() => { setStep(0); setPlaying(true); }}>Repetir demo ↻</button><button className="text-button demo-sound-button" onClick={playDemoSound}>🔊 Probar sonido</button><span>{step + 1}/{DEMO_STAGES.length}</span></div><p className="demo-note">La posición y el aviso son simulados; el GPS real se utiliza fuera de esta demostración.</p></div></div>;
+}
+
+function ArrivalAlertOverlay({ alert, onStop }) {
+  return <div className="arrival-alert-overlay" role="alertdialog" aria-modal="true" aria-labelledby="arrival-alert-title"><div className="arrival-alert-lights" aria-hidden="true"><i /><i /><i /><i /></div><div className="arrival-alert-card"><p className="arrival-alert-kicker">Aviso activado</p><div className="arrival-alert-icon">⌖</div><h1 id="arrival-alert-title">{alert.stopName}</h1><p className="arrival-alert-message">Estás llegando a tu parada</p><div className="arrival-alert-metrics"><span><b>{distanceLabel(alert.remainingMeters)}</b><small>distancia</small></span><span><b>{timeLabel(alert.remainingMinutes)}</b><small>tiempo restante</small></span></div><p className="arrival-alert-channels">{alert.channels.map(channel => ({ sound: 'sonido', vibration: 'vibración', lights: 'luces', text: 'texto' }[channel])).filter(Boolean).join(' · ')}</p><button className="arrival-alert-stop" onClick={onStop}>Detener aviso</button></div></div>;
+}
+
+function HomeScreenWithStops({ activeRegion, setScreen, isOffline, addStopToRegion, configureStopAlert, notify }) {
+  const [stopPicking, setStopPicking] = useState(false); const [draftStop, setDraftStop] = useState(null); const [stopName, setStopName] = useState(''); const [stopSelectorOpen, setStopSelectorOpen] = useState(false); const [demoOpen, setDemoOpen] = useState(false); const [selectedStopId, setSelectedStopId] = useState(''); const [alertMode, setAlertMode] = useState('time'); const [alertValue, setAlertValue] = useState(10); const [alertChannels, setAlertChannels] = useState(['sound', 'vibration']); const [trackingStopId, setTrackingStopId] = useState(null); const [trackingRevision, setTrackingRevision] = useState(0); const [trackingStatus, setTrackingStatus] = useState('idle'); const [userPosition, setUserPosition] = useState(null); const [tripInfo, setTripInfo] = useState(null); const [triggeredAlert, setTriggeredAlert] = useState(null); const [fullScreenAlert, setFullScreenAlert] = useState(false); const [lightAlert, setLightAlert] = useState(false); const savedStops = Array.isArray(activeRegion?.savedStops) ? activeRegion.savedStops : [];
+  const watchIdRef = useRef(null); const watchSourceRef = useRef(null); const previousGpsRef = useRef(null); const alertTriggeredRef = useRef(false); const lightTimerRef = useRef(null); const notifyRef = useRef(notify); notifyRef.current = notify;
+  const loadStopAlert = stop => { const alert = stop?.alert || {}; setAlertMode(alert.mode === 'distance' ? 'distance' : 'time'); setAlertValue(Number(alert.value) > 0 ? Number(alert.value) : 10); setAlertChannels(Array.isArray(alert.channels) && alert.channels.length ? alert.channels : ['sound', 'vibration']); };
+  const openStopSelector = () => { const stop = savedStops[0]; setStopPicking(false); setSelectedStopId(stop?.id || ''); loadStopAlert(stop); setStopSelectorOpen(true); };
+  const selectStop = stopId => { setSelectedStopId(stopId); loadStopAlert(savedStops.find(stop => stop.id === stopId)); };
+  const toggleChannel = channel => setAlertChannels(old => old.includes(channel) ? old.filter(item => item !== channel) : [...old, channel]);
+  const startStop = () => { setStopSelectorOpen(false); setDraftStop(null); setStopName(''); setStopPicking(true); };
+  const pickStop = point => { setStopPicking(false); setDraftStop(point); };
+  const saveStop = () => { if (!stopName.trim() || !draftStop || !activeRegion) return; addStopToRegion(activeRegion.id, { id: makeId(), name: stopName.trim(), lat: draftStop.lat, lon: draftStop.lon }); setDraftStop(null); setStopName(''); };
+  const playAlertSound = () => { try { const AudioContext = window.AudioContext || window.webkitAudioContext; if (!AudioContext) return; const context = new AudioContext(); const oscillator = context.createOscillator(); const gain = context.createGain(); oscillator.type = 'sine'; oscillator.frequency.value = 880; gain.gain.setValueAtTime(0.001, context.currentTime); gain.gain.exponentialRampToValueAtTime(0.22, context.currentTime + 0.03); gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.8); oscillator.connect(gain); gain.connect(context.destination); oscillator.start(); oscillator.stop(context.currentTime + 0.82); oscillator.onended = () => context.close(); } catch { /* el navegador puede bloquear audio */ } };
+  const clearActiveWatch = () => { const watchId = watchIdRef.current; const source = watchSourceRef.current; if (watchId !== null) { if (source === 'background') nativeBackgroundGeolocation.removeWatcher({ id: String(watchId) }).catch(() => {}); else if (isNativeApp()) nativeGeolocation.clearWatch({ id: watchId }).catch(() => {}); else navigator.geolocation?.clearWatch(watchId); } watchIdRef.current = null; watchSourceRef.current = null; };
+  const stopTracking = () => { clearActiveWatch(); cancelNativeArrival().catch(() => {}); previousGpsRef.current = null; alertTriggeredRef.current = false; setTrackingStopId(null); setTrackingStatus('idle'); setUserPosition(null); setTripInfo(null); setTriggeredAlert(null); setFullScreenAlert(false); setLightAlert(false); if (lightTimerRef.current) window.clearTimeout(lightTimerRef.current); };
+  const saveAlert = () => { const value = Number(alertValue); if (!selectedStopId || !activeRegion || !value || alertChannels.length < 2) return; configureStopAlert(activeRegion.id, selectedStopId, { mode: alertMode, value, channels: alertChannels, updatedAt: new Date().toISOString() }); if (isNativeApp()) requestNativePermissions().catch(() => {}); else if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); setStopSelectorOpen(false); setTrackingStopId(selectedStopId); setTrackingRevision(old => old + 1); setTrackingStatus('requesting'); setTriggeredAlert(null); setFullScreenAlert(false); setUserPosition(null); setTripInfo(null); };
+  const showBackgroundAlert = alert => { const payload = { type: 'show-arrival-alert', stopName: alert.stopName, distance: distanceLabel(alert.remainingMeters), time: timeLabel(alert.remainingMinutes), channels: alert.channels }; if (navigator.serviceWorker?.controller) navigator.serviceWorker.controller.postMessage(payload); else if ('Notification' in window && Notification.permission === 'granted') new Notification(`Aviso: ${alert.stopName}`, { body: `${payload.distance} · ${payload.time} para llegar`, requireInteraction: true, vibrate: [500, 250, 500], tag: 'llegamos-arrival-alert' }); };
+  useEffect(() => {
+    if (!trackingStopId || !activeRegion) return undefined;
+    const stop = savedStops.find(item => item.id === trackingStopId); const alert = stop?.alert;
+    if (!stop?.lat || !stop?.lon || !alert) { setTrackingStatus('error'); return undefined; }
+    if (!isNativeApp() && !navigator.geolocation) { setTrackingStatus('error'); notifyRef.current('Este dispositivo no ofrece ubicación en tiempo real.', 'warning'); return undefined; }
+    if (!isNativeApp() && !window.isSecureContext && !['localhost', '127.0.0.1'].includes(window.location.hostname)) { setTrackingStatus('error'); notifyRef.current('El seguimiento GPS necesita HTTPS en el móvil.', 'warning'); return undefined; }
+    alertTriggeredRef.current = false; previousGpsRef.current = null; setTrackingStatus('requesting');
+    const handlePosition = position => {
+      const point = { lat: position.coords.latitude, lon: position.coords.longitude }; const now = Date.now(); const previous = previousGpsRef.current; const elapsed = previous ? (now - previous.time) / 1000 : 0; const derivedSpeed = previous && elapsed > 0 ? distanceBetween(previous.point, point) / elapsed : 0; const gpsSpeed = Number(position.coords.speed); const speedMps = gpsSpeed > 0.5 ? gpsSpeed : derivedSpeed > 0.5 ? derivedSpeed : 8.33; const remainingMeters = distanceBetween(point, stop); const remainingMinutes = remainingMeters / speedMps / 60; const estimatedSpeed = gpsSpeed <= 0.5 && derivedSpeed <= 0.5;
+      previousGpsRef.current = { point, time: now }; setUserPosition({ ...point, accuracy: Number(position.coords.accuracy) || 0 }); setTripInfo({ remainingMeters, remainingMinutes, speedKmh: speedMps * 3.6, estimatedSpeed }); setTrackingStatus('active');
+      const thresholdReached = alert.mode === 'distance' ? remainingMeters <= Number(alert.value) : remainingMinutes <= Number(alert.value);
+      if (thresholdReached && !alertTriggeredRef.current) { const nextAlert = { stopName: stop.name, remainingMeters, remainingMinutes, channels: alert.channels }; alertTriggeredRef.current = true; setTriggeredAlert(nextAlert); setFullScreenAlert(document.visibilityState !== 'visible'); if (isNativeApp()) notifyNativeArrival(nextAlert).then(sent => { if (!sent) showBackgroundAlert(nextAlert); }).catch(() => showBackgroundAlert(nextAlert)); else if (document.visibilityState !== 'visible') showBackgroundAlert(nextAlert); if (alert.channels.includes('sound')) playAlertSound(); if (alert.channels.includes('vibration')) navigator.vibrate?.([500, 250, 500]); if (alert.channels.includes('lights')) { setLightAlert(true); lightTimerRef.current = window.setTimeout(() => setLightAlert(false), 6000); } if (alert.channels.includes('text')) notifyRef.current(`Aviso: estás llegando a ${stop.name}.`, 'success'); }
+    };
+    const handleError = error => { const denied = error?.code === 1 || error?.code === 'NOT_AUTHORIZED'; setTrackingStatus(denied ? 'denied' : 'error'); notifyRef.current(denied ? 'Permiso de ubicación denegado.' : 'No se pudo actualizar tu ubicación.', 'warning'); };
+    let disposed = false;
+    const startWatch = async () => {
+      try {
+        if (isNativeApp()) {
+          const permissions = await requestNativePermissions();
+          if (permissions.location !== 'granted') { setTrackingStatus('denied'); return; }
+          let watchId;
+          let watchSource = 'background';
+          try {
+            watchId = await nativeBackgroundGeolocation.addWatcher({ backgroundTitle: 'LLEGAMOS está siguiendo tu recorrido', backgroundMessage: 'Se mantiene activo para avisarte antes de llegar a tu parada.', requestPermissions: true, stale: false, distanceFilter: 5 }, (position, error) => {
+              if (error) return handleError(error);
+              if (!position) return;
+              handlePosition({ coords: { latitude: position.latitude, longitude: position.longitude, accuracy: position.accuracy, speed: position.speed, heading: position.bearing } });
+            });
+          } catch {
+            watchSource = 'foreground';
+            watchId = await nativeGeolocation.watchPosition({ enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }, handlePosition, handleError);
+          }
+          if (disposed) { if (watchSource === 'background') nativeBackgroundGeolocation.removeWatcher({ id: String(watchId) }).catch(() => {}); else nativeGeolocation.clearWatch({ id: watchId }).catch(() => {}); } else { watchIdRef.current = watchId; watchSourceRef.current = watchSource; }
+        } else { watchIdRef.current = navigator.geolocation.watchPosition(handlePosition, handleError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }); watchSourceRef.current = 'web'; }
+      } catch { setTrackingStatus('error'); notifyRef.current('No se pudo iniciar el seguimiento GPS.', 'warning'); }
+    };
+    startWatch();
+    return () => { disposed = true; clearActiveWatch(); };
+  }, [trackingStopId, trackingRevision, activeRegion?.id]);
+  useEffect(() => () => { clearActiveWatch(); if (lightTimerRef.current) window.clearTimeout(lightTimerRef.current); }, []);
+  useEffect(() => { const handleVisibility = () => { if (document.visibilityState === 'visible' && triggeredAlert) setFullScreenAlert(true); }; document.addEventListener('visibilitychange', handleVisibility); return () => document.removeEventListener('visibilitychange', handleVisibility); }, [triggeredAlert]);
+  useEffect(() => { const handleServiceWorkerMessage = event => { if (event.data?.type === 'stop-arrival-alert') stopTracking(); if (event.data?.type === 'open-arrival-alert') setFullScreenAlert(true); }; navigator.serviceWorker?.addEventListener('message', handleServiceWorkerMessage); return () => navigator.serviceWorker?.removeEventListener('message', handleServiceWorkerMessage); }, []);
+  useEffect(() => { const handleNativeAlertAction = event => { if (event.detail === 'stop-alert') stopTracking(); else setFullScreenAlert(true); }; window.addEventListener('llegamos-native-alert-action', handleNativeAlertAction); return () => window.removeEventListener('llegamos-native-alert-action', handleNativeAlertAction); }, []);
+  const trackingStop = savedStops.find(item => item.id === trackingStopId);
+  const trackingMessage = trackingStatus === 'requesting' ? 'Esperando una posición GPS…' : trackingStatus === 'denied' ? 'Permiso de ubicación denegado' : trackingStatus === 'error' ? 'No se puede iniciar el GPS en esta dirección' : tripInfo ? `${distanceLabel(tripInfo.remainingMeters)} · ${timeLabel(tripInfo.remainingMinutes)}${tripInfo.estimatedSpeed ? ' estimado' : ''}` : 'Calculando distancia y tiempo…';
+  return <div className={`home-screen ${lightAlert ? 'light-alert-active' : ''} ${triggeredAlert && !fullScreenAlert ? 'alert-dashboard-active' : ''}`}><div className="home-intro"><div><p className="eyebrow">Tu mapa está preparado</p><h1>Viaja tranquilo,<br /><em>llega a tiempo.</em></h1><p className="lead">Selecciona una parada guardada y decide cómo quieres recibir el aviso antes de llegar.</p><button className="primary-cta" onClick={openStopSelector}>Seleccionar parada <span>↗</span></button><button className="demo-button" onClick={() => setDemoOpen(true)}>▶ Ver demostración del recorrido</button>{trackingStop && <div className={`trip-status-card ${trackingStatus} ${triggeredAlert ? 'alert-triggered' : ''}`} role="status"><span className="trip-user-dot">●</span><span><b>{triggeredAlert ? `Aviso activado · ${trackingStop.name}` : `En ruta hacia ${trackingStop.name}`}</b><small>{triggeredAlert ? `${distanceLabel(triggeredAlert.remainingMeters)} · ${timeLabel(triggeredAlert.remainingMinutes)}` : trackingMessage}</small></span><button className="text-button" onClick={stopTracking}>Detener</button></div>}{stopPicking && <p className="placing-hint">Toca una calle o parada en el mapa para fijar el punto.</p>}{draftStop && <div className="stop-editor"><label>Nombre de la parada<input autoFocus value={stopName} onChange={event => setStopName(event.target.value)} placeholder="Ej. Parada de casa" /></label><small>{draftStop.lat.toFixed(5)}, {draftStop.lon.toFixed(5)}</small><div><button className="primary-cta" onClick={saveStop} disabled={!stopName.trim()}>Guardar parada</button><button className="text-button" onClick={() => setDraftStop(null)}>Cancelar</button></div></div>}</div><div className="home-map"><CoverageMap city={{ name: activeRegion?.city, lat: activeRegion?.lat, lon: activeRegion?.lon }} selectedRadius={activeRegion?.radius || 20} selectedEstimate={estimate(activeRegion?.radius || 20)} stops={savedStops} draftStop={draftStop} stopPicking={stopPicking} onStopPick={pickStop} userPosition={userPosition} /><div className="map-lock">▣ <span>{isOffline ? 'mapa guardado en el dispositivo' : 'mapa de la región activa'}</span></div></div></div><div className="home-grid"><section className="next-card"><div className="card-kicker"><span className="status-dot" /> paradas personales · {savedStops.length}</div><h2>Tus lugares<br />habituales</h2>{savedStops.length ? <div className="saved-stop-list">{savedStops.map(stop => <div key={stop.id}><span>●</span><b>{stop.name}</b><small>{stop.lat.toFixed(3)}, {stop.lon.toFixed(3)}</small>{stop.alert && <small className="saved-stop-alert">Aviso: {stop.alert.mode === 'time' ? `${stop.alert.value} min antes` : `${stop.alert.value} m antes`}</small>}</div>)}</div> : <p>Guarda tus paradas desde el mapa y después selecciónalas aquí para activar un aviso.</p>}<button className="outline-cta" onClick={openStopSelector}>Seleccionar parada <span>↗</span></button></section><section className="region-summary"><div className="card-heading"><span><p className="eyebrow">Región activa</p><h3>{activeRegion?.city || 'Sin región'}</h3></span><button className="kebab" onClick={() => setScreen('maps')}>•••</button></div><div className="summary-line"><span>Radio descargado <b>{activeRegion?.radius} km</b></span><span>Actualizada <b>{activeRegion ? formatDate(activeRegion.updatedAt) : '—'}</b></span></div><div className="offline-banner"><span>✦</span><div><b>Lista para modo avión</b><small>{activeRegion?.routes || 0} rutas · {activeRegion?.stops || 0} datos · {formatSize(activeRegion?.size || 0)}</small></div><span className="check">✓</span></div></section></div><section className="home-bottom"><div><span className="eyebrow">Sin registro, sin rastreo</span><p>Tus paradas personalizadas se guardan sólo dentro de esta región.</p></div><button className="text-button" onClick={() => setScreen('maps')}>Gestionar regiones offline →</button></section>{stopSelectorOpen && <StopAlertModal {...{ stops: savedStops, selectedStopId, selectStop, alertMode, setAlertMode, alertValue, setAlertValue, alertChannels, toggleChannel, close: () => setStopSelectorOpen(false), save: saveAlert, startStop }} />}{demoOpen && <RouteDemoModal cityName={activeRegion?.city} close={() => setDemoOpen(false)} />}{fullScreenAlert && triggeredAlert && <ArrivalAlertOverlay alert={triggeredAlert} onStop={stopTracking} />}</div>;
+}
+
+function HomeScreen({ activeRegion, regions, setScreen, isOffline, setModal }) { return <div className="home-screen"><div className="home-intro"><div><p className="eyebrow">Tu mapa está preparado</p><h1>Viaja tranquilo,<br /><em>llega a tiempo.</em></h1><p className="lead">Activa una alarma cuando subas al transporte y te avisaremos antes de tu parada. Todo ocurre aquí, en tu teléfono.</p><button className="primary-cta" onClick={() => setModal({ type: 'coming' })}>Seleccionar parada <span>↗</span></button></div><div className="home-map"><CoverageMap city={{ name: activeRegion?.city, lat: activeRegion?.lat, lon: activeRegion?.lon }} selectedRadius={activeRegion?.radius || 20} selectedEstimate={estimate(activeRegion?.radius || 20)} /><div className="map-lock">▣ <span>datos guardados en el dispositivo</span></div></div></div><div className="home-grid"><section className="next-card"><div className="card-kicker"><span className="status-dot" /> listo para empezar</div><h2>¿A qué parada<br />quieres llegar?</h2><p>Guarda tus paradas habituales y tendrás el aviso a un toque.</p><button className="outline-cta" onClick={() => setModal({ type: 'coming' })}>Seleccionar parada <span>↗</span></button></section><section className="region-summary"><div className="card-heading"><span><p className="eyebrow">Región activa</p><h3>{activeRegion?.city || 'Sin región'}</h3></span><button className="kebab" onClick={() => setScreen('maps')}>•••</button></div><div className="summary-line"><span>Radio descargado <b>{activeRegion?.radius} km</b></span><span>Actualizada <b>{activeRegion ? formatDate(activeRegion.updatedAt) : '—'}</b></span></div><div className="offline-banner"><span>✦</span><div><b>Lista para modo avión</b><small>{activeRegion?.routes || 0} rutas · {activeRegion?.stops || 0} paradas · {formatSize(activeRegion?.size || 0)}</small></div><span className="check">✓</span></div></section></div><section className="home-bottom"><div><span className="eyebrow">Sin registro, sin rastreo</span><p>Tu historial y tus paradas permanecen en este dispositivo.</p></div><button className="text-button" onClick={() => setScreen('maps')}>Gestionar regiones offline →</button></section></div>; }
 
 function MapsScreen({ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }) {
   const storagePercent = storageInfo.status === 'ready' && storageInfo.quotaBytes ? Math.min(100, Math.round((storageInfo.usageBytes / storageInfo.quotaBytes) * 100)) : 0;
   return <div className="maps-screen"><div className="page-heading"><div><p className="eyebrow">Almacenamiento local</p><h1>Mis regiones <em>offline</em></h1><p className="lead">Tus mapas viven aquí. Puedes abrirlos, ampliar su radio o quitarlos sin afectar a los demás.</p></div><div className="page-actions"><button className="secondary-cta" onClick={() => setScreen('onboarding')}>＋ Añadir región</button><button className="import-cta" onClick={() => fileRef.current?.click()}>Importar</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><div className="storage-strip"><div><span className="storage-icon">▣</span><span><small>Almacenamiento del dispositivo</small><b>{storageInfo.status === 'ready' ? `${formatStorage(storageInfo.usageBytes)} usado` : 'Comprobando…'} <i>· {storageInfo.status === 'ready' ? `${formatStorage(storageInfo.availableBytes)} disponibles` : 'espacio disponible'}</i></b></span></div><div className="storage-bar"><span style={{ width: `${storagePercent}%` }} /></div><span className="storage-percent">{storageInfo.status === 'ready' ? `${storagePercent}%` : '…'}</span><button className="text-button" onClick={refreshStorage} aria-label="Actualizar espacio disponible">↻</button></div><div className="list-toolbar"><label className="search-box"><span>⌕</span><input value={mapQuery} onChange={event => setMapQuery(event.target.value)} placeholder="Buscar región" /></label><span>{filteredRegions.length} {filteredRegions.length === 1 ? 'región guardada' : 'regiones guardadas'}</span></div>{filteredRegions.length ? <div className="region-list">{filteredRegions.map(region => <RegionCard key={region.id} {...{ region, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, isOffline }} />)}</div> : <div className="empty-state"><span>◌</span><h2>Aún no hay mapas aquí</h2><p>Añade una ciudad, elige un radio y guarda tu primera región offline.</p><button className="primary-cta" onClick={() => setScreen('onboarding')}>Añadir primera región <span>↗</span></button></div>}<div className="map-footnote"><span>ⓘ</span><p>Las rutas urbanas y extraurbanas disponibles se incluyen dentro del radio elegido. Los paquetes se verifican antes de sustituir la versión anterior.</p><button className="text-button">Cómo funcionan las actualizaciones →</button></div></div>;
 }
 
-function RegionCard({ region, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, isOffline }) { return <article className="region-card"><div className="region-card-map"><div className="tiny-grid" /><div className="tiny-circle" style={{ width: `${Math.min(82, 30 + region.radius * 1.4)}%`, height: `${Math.min(82, 30 + region.radius * 1.4)}%` }} /><span className="tiny-pin">⌖</span><span className="tiny-radius">{region.radius} km</span></div><div className="region-card-main"><div className="region-title"><span><p className="eyebrow">{region.imported ? 'Paquete local importado' : 'Región de transporte'}</p><h2>{region.city}</h2><small>{region.province}</small></span><span className={`ready-label ${region.status === 'Pausada' ? 'paused' : ''}`}><i /> {region.status === 'Pausada' ? 'pausada' : isOffline ? 'disponible offline' : region.status.toLowerCase()}</span></div><div className="region-facts"><span><small>Centro</small><b>{region.lat.toFixed(3)}, {region.lon.toFixed(3)}</b></span><span><small>Ocupado</small><b>{formatSize(region.size)}</b></span><span><small>Descargado</small><b>{formatDate(region.downloadedAt)}</b></span><span><small>Actualizado</small><b>{formatDate(region.updatedAt)}</b></span></div><div className="region-actions"><button className="open-action" onClick={() => openRegion(region)}>Abrir región <span>↗</span></button><button onClick={() => simulateUpdate(region)}>Actualizar</button><button onClick={() => changeRadius(region)}>Cambiar radio</button><button onClick={() => toggleRegionPause(region)}>{region.status === 'Pausada' ? 'Reanudar' : 'Pausar'} descarga</button><button onClick={() => setModal({ type: 'delete', region })}>Eliminar</button></div></div></article>; }
+function RegionCard({ region, openRegion, simulateUpdate, setModal, isOffline }) { return <article className="region-card"><div className="region-card-map"><div className="tiny-grid" /><div className="tiny-circle" style={{ width: `${Math.min(82, 30 + region.radius * 1.4)}%`, height: `${Math.min(82, 30 + region.radius * 1.4)}%` }} /><span className="tiny-pin">⌖</span><span className="tiny-radius">{region.radius} km</span></div><div className="region-card-main"><div className="region-title"><span><p className="eyebrow">{region.imported ? 'Paquete local importado' : 'Región de transporte'}</p><h2>{region.city}</h2><small>{region.province}</small></span><span className={`ready-label ${region.status === 'Pausada' ? 'paused' : ''}`}><i /> {region.status === 'Pausada' ? 'pausada' : isOffline ? 'disponible offline' : region.status.toLowerCase()}</span></div><div className="region-facts"><span><small>Centro</small><b>{region.lat.toFixed(3)}, {region.lon.toFixed(3)}</b></span><span><small>Ocupado</small><b>{formatSize(region.size)}</b></span><span><small>Descargado</small><b>{formatDate(region.downloadedAt)}</b></span><span><small>Actualizado</small><b>{formatDate(region.updatedAt)}</b></span></div><div className="region-actions"><button className="open-action" onClick={() => openRegion(region)}>Abrir región <span>↗</span></button><button onClick={() => simulateUpdate(region)}>Actualizar</button><button onClick={() => setModal({ type: 'delete', region })}>Eliminar</button></div></div></article>; }
 
 function ConfirmModal({ title, children, close, confirm, confirmText, danger = false }) { return <div className="modal-backdrop" role="dialog" aria-modal="true"><div className="modal"><button className="modal-close" onClick={close} aria-label="Cerrar">×</button><p className="eyebrow">Confirmación necesaria</p><h2>{title}</h2>{children}<div className="modal-actions"><button className="secondary-cta" onClick={close}>Cancelar</button><button className={`primary-cta ${danger ? 'danger' : ''}`} onClick={confirm}>{confirmText} <span>↗</span></button></div></div></div>; }
 function ProgressOverlay({ value, label, onCancel, kind }) { return <div className="progress-backdrop"><div className="progress-box"><div className="progress-top"><span className="spinner" /><span>{kind === 'update' ? 'Actualización segura' : 'Descarga offline'}</span><b>{value}%</b></div><h2>{label}</h2><div className="progress-track"><span style={{ width: `${value}%` }} /></div><p>Se puede cancelar. La información existente permanece intacta.</p><button className="text-button" onClick={onCancel}>Pausar / cancelar</button></div></div>; }
