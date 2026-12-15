@@ -1,0 +1,12 @@
+{
+  "name": "LLEGAMOS · Transporte sin cobertura",
+  "short_name": "LLEGAMOS",
+  "description": "Alarma local para no pasarte de tu parada.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f3ed",
+  "theme_color": "#0b1722",
+  "orientation": "any",
+  "id": "/",
+  "icons": []
+}
