@@ -8,7 +8,8 @@ import { DEFAULT_MAP_TILE_URL, getBackupMapTile } from './map-provider';
 
 const STORAGE_KEY = 'llegamos-regions-v1';
 const ACTIVE_KEY = 'llegamos-active-region-v1';
-const RADIUS_OPTIONS = [20, 30, 50];
+const DOWNLOAD_RADIUS_KM = 50;
+const RADIUS_OPTIONS = [DOWNLOAD_RADIUS_KM];
 const snapRadiusFromMap = (distance, maxDistance) => {
   const ratio = Math.min(1, Math.max(0.2, distance / maxDistance));
   const raw = 20 + ((ratio - 0.2) / 0.8) * 30;
@@ -137,8 +138,8 @@ const normalizeStoredRegion = item => {
     province: String(source.province || source.community || source.country || 'Región mundial'),
     lat: Number.isFinite(Number(source.lat)) ? Number(source.lat) : 0,
     lon: Number.isFinite(Number(source.lon)) ? Number(source.lon) : 0,
-    radius: RADIUS_OPTIONS.includes(radius) ? radius : 20,
-    size: Number.isFinite(Number(source.size)) ? Number(source.size) : 0,
+    radius: source.imported && Number.isFinite(radius) && radius > 0 ? radius : DOWNLOAD_RADIUS_KM,
+    size: source.imported && Number.isFinite(Number(source.size)) ? Number(source.size) : estimate(DOWNLOAD_RADIUS_KM).size,
     status: source.status || 'Lista',
     savedStops: Array.isArray(source.savedStops) ? source.savedStops : [],
     routes: Number(source.routes) || 0,
@@ -167,8 +168,8 @@ function App() {
   const [manualLat, setManualLat] = useState('');
   const [manualLon, setManualLon] = useState('');
   const [manualError, setManualError] = useState('');
-  const [radius, setRadius] = useState(20);
-  const [customRadius, setCustomRadius] = useState('');
+  const [radius] = useState(DOWNLOAD_RADIUS_KM);
+  const [customRadius] = useState('');
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -179,7 +180,7 @@ function App() {
   const fileRef = useRef(null);
   const locationFileRef = useRef(null);
 
-  const selectedRadius = radius === 'custom' ? Number(customRadius) || 1 : radius;
+  const selectedRadius = DOWNLOAD_RADIUS_KM;
   const selectedEstimate = estimate(selectedRadius);
   const suggestions = CITIES.filter(item => `${item.name} ${item.province}`.toLowerCase().includes(query.toLowerCase())).slice(0, 4);
   const activeRegion = regions.find(item => item.id === activeId) || regions[0];
@@ -225,7 +226,7 @@ function App() {
   const notify = (message, tone = 'normal') => setNotice({ message, tone });
   const confirmDownload = async () => {
     if (!city) return notify('Primero elige una ciudad o usa tu ubicación.', 'warning');
-    if (selectedRadius < 1 || selectedRadius > 100) return notify('El radio debe estar entre 1 y 100 km.', 'warning');
+    if (selectedRadius !== DOWNLOAD_RADIUS_KM) return notify(`La descarga debe tener un radio de ${DOWNLOAD_RADIUS_KM} km.`, 'warning');
     const currentStorage = await refreshStorage();
     const requiredBytes = selectedEstimate.size * 1000000;
     if (currentStorage.status !== 'ready') {
@@ -252,7 +253,7 @@ function App() {
       if (value >= 100) {
         clearInterval(interval);
         const now = new Date().toISOString();
-        const newRegion = { id: makeId(), city: city.name, province: city.province, community: city.community, country: city.country, lat: city.lat, lon: city.lon, radius: selectedRadius, size: selectedEstimate.size, downloadedAt: now, updatedAt: now, version: '2026.12', status: 'Lista', stops: 24, savedStops: [], routes: 18, imported: false };
+        const newRegion = { id: makeId(), city: city.name, province: city.province, community: city.community, country: city.country, lat: city.lat, lon: city.lon, radius: DOWNLOAD_RADIUS_KM, size: estimate(DOWNLOAD_RADIUS_KM).size, downloadedAt: now, updatedAt: now, version: '2026.12', status: 'Lista', stops: 24, savedStops: [], routes: 18, imported: false };
         setRegions(old => [...old, newRegion]); setActiveId(newRegion.id); setProgress(null); setScreen('maps');
         notify(`${city.name} ya está disponible sin conexión.`, 'success');
       } else setProgress({ kind: 'download', value, label: `Descargando datos de ${city.name}` });
@@ -384,7 +385,7 @@ function App() {
   const importRegion = (event) => {
     const file = event.target.files?.[0]; if (!file) return;
     const now = new Date().toISOString(); const parsedName = file.name.replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ');
-    const imported = { id: makeId(), city: parsedName || 'Región importada', province: 'Paquete local', lat: 40.4168, lon: -3.7038, radius: 5, size: Math.max(4, file.size / 1000000), downloadedAt: now, updatedAt: now, version: 'importado', status: 'Lista', stops: 0, routes: 0, imported: true };
+    const imported = { id: makeId(), city: parsedName || 'Región importada', province: 'Paquete local', lat: 40.4168, lon: -3.7038, radius: DOWNLOAD_RADIUS_KM, size: Math.max(4, file.size / 1000000), downloadedAt: now, updatedAt: now, version: 'importado', status: 'Lista', stops: 0, routes: 0, imported: true };
     setRegions(old => [...old, imported]); setActiveId(imported.id); setScreen('maps'); event.target.value = '';
     notify('Región importada y guardada sólo en este dispositivo.', 'success');
   };
@@ -397,7 +398,7 @@ function App() {
   const saveRadius = () => { const r = Number(modal.value); if (!r || r < modal.region.radius || r > 100) return notify('El nuevo radio debe ser mayor que el actual y no superar 100 km.', 'warning'); updateRegion(modal.region.id, { radius: r, size: estimate(r).size, status: 'Lista' }); setModal(null); notify('Se ha preparado sólo la ampliación necesaria.', 'success'); };
 
   return <div className="app-shell">
-    {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, radius, setRadius, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus }} /> : <>
+    {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus }} /> : <>
       <AppHeader {...{ screen, setScreen, isOffline, regions, activeRegion, fileRef, importRegion }} />
       <main className="app-main">
         {screen === 'home' ? <HomeScreenWithStops {...{ activeRegion, regions, setScreen, isOffline, addStopToRegion, configureStopAlert, notify }} /> : <MapsScreen {...{ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }} />}
@@ -419,8 +420,8 @@ function RegionNameOnboarding({ city, locateMe, locationStatus, locationDetail, 
   const [locationQuery, setLocationQuery] = useState('');
   const canDownload = Boolean(city) && ['ready', 'manual'].includes(locationStatus);
   return <main className="onboarding">
-    <section className="intro-panel"><div className="intro-top"><Brand /><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe ciudad, región y país en un solo campo. LLEGAMOS identificará el mapa disponible y lo dejará listo para usarlo sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Descarga sin Internet</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
-      <section className="setup-panel"><div className="setup-header"><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div><span className="step-count">1 <i>/</i> 1</span></div><div className="location-layout"><div className="location-form"><div className="region-search-card"><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" disabled={globalSearchStatus === 'searching'} onClick={() => identifyRegion(locationQuery, '')}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" onClick={locateMe}>Usar mi ubicación del dispositivo</button></div>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>Vista previa con zoom táctil</small></span><strong>20 km</strong></div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? 'Descargar mapa para usar sin Internet' : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">La descarga sólo incluye la zona y el radio elegidos.</p>{regions.length > 0 && <button className="text-button" onClick={() => window.location.reload()}>Ver mis regiones offline <span>→</span></button>}<div className="import-row"><button className="text-button" onClick={() => fileRef.current?.click()}>Importar paquete de mapa</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} /></div></section>
+      <section className="intro-panel"><div className="intro-top"><Brand /><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe ciudad, región y país en un solo campo. LLEGAMOS identificará el mapa disponible y preparará una zona de 50 km de radio para usarla sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Descarga 50 km sin Internet</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
+      <section className="setup-panel"><div className="setup-header"><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div><span className="step-count">1 <i>/</i> 1</span></div><div className="location-layout"><div className="location-form"><div className="region-search-card"><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" disabled={globalSearchStatus === 'searching'} onClick={() => identifyRegion(locationQuery, '')}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" onClick={locateMe}>Usar mi ubicación del dispositivo</button></div>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>La descarga incluye toda esta zona</small></span><strong>{DOWNLOAD_RADIUS_KM} km</strong></div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? 'Descargar mapa para usar sin Internet' : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">La descarga incluye un radio fijo de 50 km desde el centro elegido.</p>{regions.length > 0 && <button className="text-button" onClick={() => window.location.reload()}>Ver mis regiones offline <span>→</span></button>}<div className="import-row"><button className="text-button" onClick={() => fileRef.current?.click()}>Importar paquete de mapa</button><input ref={fileRef} type="file" accept=".json,.geojson,.gpx,.mbtiles,.pmtiles" onChange={importRegion} hidden /></div></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} /></div></section>
   </main>;
 }
 
