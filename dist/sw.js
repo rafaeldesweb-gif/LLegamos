@@ -1,5 +1,5 @@
-const CACHE = 'llegamos-shell-v8';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest'];
+const CACHE = 'llegamos-shell-v9';
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/branding/logo-llegamos-lockup-light.png', '/branding/logo-llegamos-lockup-dark.png', '/icons/llegamos-192.png', '/icons/llegamos-512.png', '/icons/llegamos-64.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
   self.skipWaiting();
@@ -12,8 +12,8 @@ self.addEventListener('message', event => {
   const { stopName, distance, time } = event.data;
   event.waitUntil(self.registration.showNotification(`Aviso: ${stopName}`, {
     body: `${distance} · ${time} para llegar`,
-    icon: '/favicon.svg',
-    badge: '/favicon.svg',
+    icon: '/icons/llegamos-192.png',
+    badge: '/icons/llegamos-64.png',
     tag: 'llegamos-arrival-alert',
     renotify: true,
     requireInteraction: true,

@@ -425,7 +425,7 @@ function App() {
   </div>;
 }
 
-function Brand({ compact = false }) { return <div className={`brand ${compact ? 'compact' : ''}`}><span className="brand-mark">↗</span><span><b>LLEGAMOS</b>{!compact && <small>transporte sin cobertura</small>}</span></div>; }
+function Brand({ compact = false }) { return <div className={`brand ${compact ? 'compact' : ''}`}><img className="brand-logo brand-logo-day" src="/branding/logo-llegamos-lockup-light.png" alt="LLEGAMOS" /><img className="brand-logo brand-logo-night" src="/branding/logo-llegamos-lockup-dark.png" alt="" aria-hidden="true" />{!compact && <small className="brand-tagline">transporte sin cobertura</small>}</div>; }
 
 function RegionNameOnboarding({ city, locateMe, locationStatus, locationDetail, radius, setRadius, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, globalSearchStatus, setScreen, directMapForm }) {
   const [locationQuery, setLocationQuery] = useState('');

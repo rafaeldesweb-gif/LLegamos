@@ -8,5 +8,18 @@
   "theme_color": "#0b1722",
   "orientation": "any",
   "id": "/",
-  "icons": []
+  "icons": [
+    {
+      "src": "/icons/llegamos-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/llegamos-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }
