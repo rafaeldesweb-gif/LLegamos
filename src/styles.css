@@ -520,6 +520,39 @@ html:not(.has-downloaded-map) .home-screen .home-intro > div:first-child > .eyeb
 @media (max-width:680px) { .region-card-map { display:block; height:180px; }.region-card-map .compact-map,.region-card-map .compact-map .leaflet-map { min-height:180px; } }
 
 /* Nocturna urbana theme */
+.app-download-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--coral);
+  border-radius: 999px;
+  background: var(--coral);
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform .18s ease, background .18s ease, border-color .18s ease;
+}
+
+.app-download-link:hover {
+  background: #ffb08d;
+  border-color: #ffb08d;
+  color: var(--ink);
+  transform: translateY(-1px);
+}
+
+.app-download-link > span {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.app-download-link small {
+  font-size: 10px;
+}
+
 .theme-toggle {
   display: inline-flex;
   align-items: center;
@@ -810,6 +843,22 @@ html:not(.has-downloaded-map) .home-screen .home-intro > div:first-child > .eyeb
 }
 
 @media (max-width: 680px) {
+  .app-download-link {
+    width: 32px;
+    min-height: 32px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+
+  .app-download-link small {
+    display: none;
+  }
+
+  .app-download-link > span {
+    font-size: 18px;
+  }
+
   .theme-toggle {
     width: 32px;
     height: 32px;
