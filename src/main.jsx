@@ -8,6 +8,7 @@ import { DEFAULT_MAP_TILE_URL, getBackupMapTile } from './map-provider';
 
 const STORAGE_KEY = 'llegamos-regions-v1';
 const ACTIVE_KEY = 'llegamos-active-region-v1';
+const THEME_KEY = 'llegamos-theme-v1';
 const DOWNLOAD_RADIUS_KM = 100;
 const RADIUS_OPTIONS = [DOWNLOAD_RADIUS_KM];
 const snapRadiusFromMap = (distance, maxDistance) => {
@@ -158,6 +159,7 @@ function App() {
   const [regions, setRegions] = useState(readRegions);
   const [activeId, setActiveId] = useState(() => localStorage.getItem(ACTIVE_KEY) || null);
   const [screen, setScreen] = useState('home');
+  const [theme, setTheme] = useState(() => localStorage.getItem(THEME_KEY) === 'night' ? 'night' : 'day');
   const [directMapForm, setDirectMapForm] = useState(false);
   const [city, setCity] = useState(null);
   const [locationStatus, setLocationStatus] = useState('idle');
@@ -201,6 +203,11 @@ function App() {
   useEffect(() => {
     if (activeId) localStorage.setItem(ACTIVE_KEY, activeId);
   }, [activeId]);
+  const toggleTheme = () => setTheme(current => {
+    const next = current === 'night' ? 'day' : 'night';
+    localStorage.setItem(THEME_KEY, next);
+    return next;
+  });
   useEffect(() => {
     const online = () => setIsOffline(false); const offline = () => setIsOffline(true);
     window.addEventListener('online', online); window.addEventListener('offline', offline);
@@ -401,9 +408,9 @@ function App() {
   const saveRadius = () => { const r = Number(modal.value); if (!r || r < modal.region.radius || r > 100) return notify('El nuevo radio debe ser mayor que el actual y no superar 100 km.', 'warning'); updateRegion(modal.region.id, { radius: r, size: estimate(r).size, status: 'Lista' }); setModal(null); notify('Se ha preparado sólo la ampliación necesaria.', 'success'); };
   const openOnboarding = (direct = false) => { setDirectMapForm(direct); setScreen('onboarding'); };
 
-  return <div className="app-shell">
+  return <div className={`app-shell ${theme === 'night' ? 'theme-night' : ''}`}>
     {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus, setScreen, directMapForm }} /> : <>
-      <AppHeader {...{ screen, setScreen, isOffline, regions, activeRegion, fileRef, importRegion }} />
+      <AppHeader {...{ screen, setScreen, isOffline, regions, activeRegion, fileRef, importRegion, theme, toggleTheme }} />
       <main className="app-main">
         {screen === 'home' ? <HomeScreenWithStops {...{ activeRegion, regions, setScreen, isOffline, addStopToRegion, configureStopAlert, notify }} /> : <MapsScreen {...{ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, openOnboarding, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }} />}
       </main>
@@ -593,7 +600,7 @@ function CoverageMap({ city, selectedRadius, selectedEstimate, onPick, onRadiusT
   return <div className={`coverage-map real-map ${compact ? 'compact-map' : ''}`}>{!compact && <div className="map-toolbar"><span className="map-status"><i /> mapa real · {city.name}</span><span>{demoMode ? 'seguimiento simulado' : onRadiusTouch ? 'arrastra para ajustar el radio' : mobileMode ? 'Manten pulsado para añadir una parada' : 'haz clic en PC para añadir una parada'}</span></div>}<div className={`leaflet-map ${onRadiusTouch ? 'radius-touch-map' : ''}`} ref={mapNodeRef} style={{ height: compact ? '100%' : '396px', width: '100%' }} />{!compact && <div className="map-caption"><span><b>{city.name}</b><small>{visibleArea.toFixed(1)} km² · radio {visibleRadius} km · {stopLabel(stops.length)}</small></span><span className="map-legend"><i className="legend-road" /> calles <i className="legend-route" /> rutas</span></div>}</div>;
 }
 
-function AppHeader({ screen, setScreen, isOffline, activeRegion, regions, fileRef, importRegion }) { return <header className="app-header"><button className="mobile-brand" onClick={() => setScreen('home')}><Brand compact /></button><nav><button className={screen === 'home' ? 'active' : ''} onClick={() => setScreen('home')}><span>⌂</span> Inicio</button><button className={screen === 'maps' ? 'active' : ''} onClick={() => setScreen('maps')}><span>◫</span> Mapas offline</button></nav><div className="header-right"><span className={`connection ${isOffline ? 'offline' : ''}`}><i /> {isOffline ? 'sin conexión' : 'funciona offline'}</span><button className="header-region" onClick={() => setScreen('maps')}><span className="mini-pin">•</span><span><small>Región activa</small><b>{activeRegion?.city || 'Sin región'}</b></span><span>⌄</span></button></div></header>; }
+function AppHeader({ screen, setScreen, isOffline, activeRegion, theme, toggleTheme }) { return <header className="app-header"><button className="mobile-brand" onClick={() => setScreen('home')}><Brand compact /></button><nav><button className={screen === 'home' ? 'active' : ''} onClick={() => setScreen('home')}><span>⌂</span> Inicio</button><button className={screen === 'maps' ? 'active' : ''} onClick={() => setScreen('maps')}><span>◫</span> Mapas offline</button></nav><div className="header-right"><button type="button" className="theme-toggle" onClick={toggleTheme} aria-pressed={theme === 'night'} aria-label={theme === 'night' ? 'Activar modo claro' : 'Activar modo nocturno'} title={theme === 'night' ? 'Activar modo claro' : 'Activar modo nocturno'}><span aria-hidden="true">{theme === 'night' ? '☀' : '☾'}</span><small>{theme === 'night' ? 'Claro' : 'Noche'}</small></button><span className={`connection ${isOffline ? 'offline' : ''}`}><i /> {isOffline ? 'sin conexión' : 'funciona offline'}</span><button className="header-region" onClick={() => setScreen('maps')}><span className="mini-pin">•</span><span><small>Región activa</small><b>{activeRegion?.city || 'Sin región'}</b></span><span>⌄</span></button></div></header>; }
 
 const STOP_ALERT_CHANNELS = [
   { id: 'sound', label: 'Sonido', icon: '◖' },
