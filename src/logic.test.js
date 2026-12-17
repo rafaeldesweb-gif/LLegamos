@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canExpandRegion, estimateMap, isValidImportedRegion, radiusArea } from './logic';
+import { canExpandRegion, DEFAULT_MAP_RADIUS, estimateMap, isValidImportedRegion, MAP_RADIUS_OPTIONS, radiusArea } from './logic';
 
 describe('offline region logic', () => {
   it('calculates the circular coverage area', () => {
@@ -9,6 +9,13 @@ describe('offline region logic', () => {
   it('never estimates a download below the package minimum', () => {
     expect(estimateMap(1).size).toBeGreaterThanOrEqual(18);
     expect(estimateMap(10).size).toBeGreaterThan(estimateMap(5).size);
+  });
+
+  it('offers the supported download radii and starts with the smallest one', () => {
+    expect(MAP_RADIUS_OPTIONS).toEqual([20, 30, 50, 100]);
+    expect(DEFAULT_MAP_RADIUS).toBe(20);
+    expect(estimateMap(20).size).toBe(988);
+    expect(estimateMap(100).size).toBe(23692);
   });
 
   it('only allows expanding a region, not silently shrinking it', () => {

@@ -5,12 +5,13 @@ import 'leaflet/dist/leaflet.css';
 import './styles.css';
 import { cancelNativeArrival, isNativeApp, nativeBackgroundGeolocation, nativeGeolocation, notifyNativeArrival, requestNativePermissions } from './native-permissions';
 import { DEFAULT_MAP_TILE_URL, getBackupMapTile } from './map-provider';
+import { DEFAULT_MAP_RADIUS, MAP_RADIUS_OPTIONS, estimateMap } from './logic';
 
 const STORAGE_KEY = 'llegamos-regions-v1';
 const ACTIVE_KEY = 'llegamos-active-region-v1';
 const THEME_KEY = 'llegamos-theme-v1';
-const DOWNLOAD_RADIUS_KM = 100;
-const RADIUS_OPTIONS = [DOWNLOAD_RADIUS_KM];
+const DOWNLOAD_RADIUS_KM = DEFAULT_MAP_RADIUS;
+const RADIUS_OPTIONS = MAP_RADIUS_OPTIONS;
 const snapRadiusFromMap = (distance, maxDistance) => {
   const ratio = Math.min(1, Math.max(0.2, distance / maxDistance));
   const raw = 20 + ((ratio - 0.2) / 0.8) * 30;
@@ -97,10 +98,7 @@ const formatDate = (value) => {
   return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: 'short', year: 'numeric' }).format(date);
 };
 const formatSize = (mb) => mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${Math.round(mb)} MB`;
-const estimate = (radius) => ({
-  area: Math.PI * radius * radius,
-  size: Math.max(18, 12 + radius * radius * 2.35 + radius * 1.8),
-});
+const estimate = estimateMap;
 const formatStorage = (bytes) => {
   if (!Number.isFinite(bytes)) return 'No disponible';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -116,6 +114,16 @@ const distanceBetween = (from, to) => {
 const distanceLabel = meters => meters >= 1000 ? `${(meters / 1000).toFixed(meters >= 10000 ? 0 : 1)} km` : `${Math.max(0, Math.round(meters))} m`;
 const timeLabel = minutes => !Number.isFinite(minutes) ? 'calculando tiempo' : minutes < 1 ? '< 1 min' : `${Math.ceil(minutes)} min`;
 const storageState = (status, values = {}) => ({ status, usageBytes: 0, quotaBytes: 0, availableBytes: null, ...values });
+const getStorageLocation = () => {
+  const origin = typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
+    ? window.location.origin
+    : 'el sitio de LLEGAMOS';
+  return {
+    site: 'Este dispositivo',
+    address: `${origin} · almacenamiento local privado de LLEGAMOS`,
+    technical: 'Datos del mapa: almacenamiento local y caché del navegador del sitio.',
+  };
+};
 const isLocalHttpAddress = () => typeof window !== 'undefined' && window.location.protocol === 'http:' && (/^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(window.location.hostname));
 const readDeviceStorage = async () => {
   if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return storageState('unsupported');
@@ -139,8 +147,8 @@ const normalizeStoredRegion = item => {
     province: String(source.province || source.community || source.country || 'Región mundial'),
     lat: Number.isFinite(Number(source.lat)) ? Number(source.lat) : 0,
     lon: Number.isFinite(Number(source.lon)) ? Number(source.lon) : 0,
-    radius: source.imported && Number.isFinite(radius) && radius > 0 ? radius : DOWNLOAD_RADIUS_KM,
-    size: source.imported && Number.isFinite(Number(source.size)) ? Number(source.size) : estimate(DOWNLOAD_RADIUS_KM).size,
+    radius: Number.isFinite(radius) && radius > 0 ? radius : DOWNLOAD_RADIUS_KM,
+    size: Number.isFinite(Number(source.size)) ? Number(source.size) : estimate(Number.isFinite(radius) && radius > 0 ? radius : DOWNLOAD_RADIUS_KM).size,
     status: source.status || 'Lista',
     savedStops: Array.isArray(source.savedStops) ? source.savedStops : [],
     routes: Number(source.routes) || 0,
@@ -171,7 +179,7 @@ function App() {
   const [manualLat, setManualLat] = useState('');
   const [manualLon, setManualLon] = useState('');
   const [manualError, setManualError] = useState('');
-  const [radius] = useState(DOWNLOAD_RADIUS_KM);
+  const [radius, setRadius] = useState(DOWNLOAD_RADIUS_KM);
   const [customRadius] = useState('');
   const [query, setQuery] = useState('');
   const [modal, setModal] = useState(null);
@@ -183,8 +191,9 @@ function App() {
   const fileRef = useRef(null);
   const locationFileRef = useRef(null);
 
-  const selectedRadius = DOWNLOAD_RADIUS_KM;
+  const selectedRadius = radius;
   const selectedEstimate = estimate(selectedRadius);
+  const storageLocation = getStorageLocation();
   const suggestions = CITIES.filter(item => `${item.name} ${item.province}`.toLowerCase().includes(query.toLowerCase())).slice(0, 4);
   const activeRegion = regions.find(item => item.id === activeId) || regions[0];
   const filteredRegions = regions.filter(item => String(item.city || '').toLowerCase().includes(mapQuery.toLowerCase()));
@@ -234,7 +243,7 @@ function App() {
   const notify = (message, tone = 'normal') => setNotice({ message, tone });
   const confirmDownload = async () => {
     if (!city) return notify('Primero elige una ciudad o usa tu ubicación.', 'warning');
-    if (selectedRadius !== DOWNLOAD_RADIUS_KM) return notify(`La descarga debe tener un radio de ${DOWNLOAD_RADIUS_KM} km.`, 'warning');
+    if (!RADIUS_OPTIONS.includes(selectedRadius)) return notify('Selecciona un radio válido para descargar el mapa.', 'warning');
     const currentStorage = await refreshStorage();
     const requiredBytes = selectedEstimate.size * 1000000;
     if (currentStorage.status !== 'ready') {
@@ -261,8 +270,9 @@ function App() {
       if (value >= 100) {
         clearInterval(interval);
         const now = new Date().toISOString();
-        const newRegion = { id: makeId(), city: city.name, province: city.province, community: city.community, country: city.country, lat: city.lat, lon: city.lon, radius: DOWNLOAD_RADIUS_KM, size: estimate(DOWNLOAD_RADIUS_KM).size, downloadedAt: now, updatedAt: now, version: '2026.12', status: 'Lista', stops: 24, savedStops: [], routes: 18, imported: false };
+        const newRegion = { id: makeId(), city: city.name, province: city.province, community: city.community, country: city.country, lat: city.lat, lon: city.lon, radius: selectedRadius, size: selectedEstimate.size, downloadedAt: now, updatedAt: now, version: '2026.12', status: 'Lista', stops: 24, savedStops: [], routes: 18, imported: false };
         setRegions(old => [...old, newRegion]); setActiveId(newRegion.id); setProgress(null); setScreen('maps');
+        setModal({ type: 'download-complete', city: city.name, radius: selectedRadius, storageLocation });
         notify(`${city.name} ya está disponible sin conexión.`, 'success');
       } else setProgress({ kind: 'download', value, label: `Descargando datos de ${city.name}` });
     }, 420);
@@ -409,14 +419,15 @@ function App() {
   const openOnboarding = (direct = false) => { setDirectMapForm(direct); setScreen('onboarding'); };
 
   return <div className={`app-shell ${theme === 'night' ? 'theme-night' : ''}`}>
-    {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus, setScreen, directMapForm }} /> : <>
+    {screen === 'onboarding' ? <RegionNameOnboarding {...{ city, locateMe, locationStatus, locationDetail, radius, setRadius, selectedRadius, selectedEstimate, confirmDownload, regions, fileRef, importRegion, identifyRegion, manualError, storageInfo, globalSearchStatus, setScreen, directMapForm }} /> : <>
       <AppHeader {...{ screen, setScreen, isOffline, regions, activeRegion, fileRef, importRegion, theme, toggleTheme }} />
       <main className="app-main">
         {screen === 'home' ? <HomeScreenWithStops {...{ activeRegion, regions, setScreen, isOffline, addStopToRegion, configureStopAlert, notify }} /> : <MapsScreen {...{ filteredRegions, mapQuery, setMapQuery, setScreen, openRegion, openOnboarding, changeRadius, simulateUpdate, toggleRegionPause, setModal, fileRef, importRegion, isOffline, storageInfo, refreshStorage }} />}
       </main>
     </>}
     {notice && <div className={`toast ${notice.tone}`} role="status"><span className="toast-dot" />{notice.message}</div>}
-    {modal?.type === 'download' && <ConfirmModal title="Descargar esta zona" close={() => setModal(null)} confirm={beginDownload} confirmText="Confirmar descarga"><p>Guardarás <strong>{city.name}, radio {selectedRadius} km</strong> en el almacenamiento privado de LLEGAMOS.</p><div className="confirm-stats"><span><b>{formatStorage(selectedEstimate.size * 1000000)}</b><small>descarga estimada</small></span><span><b>{formatStorage(modal.storageInfo?.availableBytes)}</b><small>{modal.storageInfo?.status === 'local-http' ? 'espacio no verificable en HTTP local' : 'disponible en el dispositivo'}</small></span><span><b>24</b><small>datos de mapa aprox.</small></span></div>{modal.storageInfo?.status === 'local-http' && <p className="muted">Estás probando desde una dirección HTTP local. El navegador móvil no permite consultar el espacio disponible en este modo; para una descarga real publicada usa HTTPS.</p>}<p className="muted">Incluye calles, caminos, rutas urbanas y extraurbanas disponibles. No se inicia nada hasta que confirmes.</p></ConfirmModal>}
+    {modal?.type === 'download' && <ConfirmModal title="Descargar esta zona" close={() => setModal(null)} confirm={beginDownload} confirmText="Confirmar descarga"><p>Guardarás <strong>{city.name}, radio {selectedRadius} km</strong> en el almacenamiento privado de LLEGAMOS.</p><div className="confirm-stats"><span><b>{formatStorage(selectedEstimate.size * 1000000)}</b><small>espacio necesario</small></span><span><b>{formatStorage(modal.storageInfo?.availableBytes)}</b><small>{modal.storageInfo?.status === 'local-http' ? 'espacio no verificable en HTTP local' : 'disponible en el dispositivo'}</small></span><span><b>24</b><small>datos de mapa aprox.</small></span></div><div className="storage-location"><span><small>Sitio</small><b>{storageLocation.site}</b></span><span><small>Dirección</small><b>{storageLocation.address}</b></span></div>{modal.storageInfo?.status === 'local-http' && <p className="muted">Estás probando desde una dirección HTTP local. El navegador móvil no permite consultar el espacio disponible en este modo; para una descarga real publicada usa HTTPS.</p>}<p className="muted">Incluye calles, caminos, rutas urbanas y extraurbanas disponibles. No se inicia nada hasta que confirmes.</p></ConfirmModal>}
+    {modal?.type === 'download-complete' && <ConfirmModal title="Mapa guardado" eyebrow="Descarga completada" close={() => setModal(null)} confirm={() => setModal(null)} confirmText="Entendido"><p><strong>{modal.city}</strong> ya está disponible sin conexión con un radio de <strong>{modal.radius} km</strong>.</p><div className="storage-location storage-location-complete"><span><small>Sitio</small><b>{modal.storageLocation.site}</b></span><span><small>Dirección</small><b>{modal.storageLocation.address}</b></span></div><p className="muted">{modal.storageLocation.technical} El navegador no expone una carpeta física del teléfono para esta aplicación.</p></ConfirmModal>}
     {modal?.type === 'storage-insufficient' && <ConfirmModal title="No hay espacio suficiente" close={() => setModal(null)} confirm={() => { setModal(null); notify('Libera espacio en el dispositivo y vuelve a intentarlo.', 'warning'); }} confirmText="Entendido"><p>Esta región necesita aproximadamente <strong>{formatStorage(modal.requiredBytes)}</strong>, pero LLEGAMOS sólo dispone de <strong>{formatStorage(modal.storageInfo?.availableBytes)}</strong> para almacenamiento local en este dispositivo.</p><p className="muted">Elimina mapas offline o libera espacio del teléfono antes de descargar.</p></ConfirmModal>}
     {modal?.type === 'storage-unavailable' && <ConfirmModal title="No se puede comprobar el espacio" close={() => setModal(null)} confirm={confirmDownload} confirmText="Volver a comprobar"><p>El navegador no ha permitido conocer el espacio disponible para LLEGAMOS. La descarga queda bloqueada hasta poder verificarlo.</p><p className="muted">Abre la aplicación como PWA en el móvil o utiliza un navegador compatible con almacenamiento web.</p></ConfirmModal>}
     {modal?.type === 'delete' && <ConfirmModal title="Eliminar región" close={() => setModal(null)} confirm={deleteRegion} confirmText="Eliminar del dispositivo" danger><p>Se eliminarán los datos offline de <strong>{modal.region.city}</strong>. Las demás regiones no cambiarán.</p></ConfirmModal>}
@@ -431,8 +442,8 @@ function RegionNameOnboarding({ city, locateMe, locationStatus, locationDetail, 
   const [locationQuery, setLocationQuery] = useState('');
   const canDownload = Boolean(city) && ['ready', 'manual'].includes(locationStatus);
   return <main className={`onboarding ${directMapForm ? 'direct-map-form' : ''}`}>
-      <section className="intro-panel"><div className="intro-top"><div className="intro-top-left"><button className="back-home-button" type="button" onClick={() => setScreen('home')} aria-label="Volver al inicio" title="Volver al inicio">←</button><Brand /></div><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe ciudad, región y país en un solo campo. LLEGAMOS identificará el mapa disponible y preparará una zona de 100 km de radio para usarla sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Descarga 100 km sin Internet</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
-      <section className="setup-panel"><div className="setup-header"><button className="mobile-form-back" type="button" onClick={() => setScreen('home')} aria-label="Volver al inicio" title="Volver al inicio">←</button><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div></div><div className="location-layout"><div className="location-form"><form className="region-search-card" onSubmit={event => { event.preventDefault(); identifyRegion(locationQuery, ''); }}><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" type="submit" disabled={globalSearchStatus === 'searching'}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" type="button" onClick={locateMe}>Usar mi ubicación del dispositivo</button></form>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>La descarga incluye toda esta zona</small></span><strong>{DOWNLOAD_RADIUS_KM} km</strong></div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? 'Descargar mapa para usar sin Internet' : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">La descarga incluye un radio fijo de 100 km desde el centro elegido.</p></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} /></div></section>
+      <section className="intro-panel"><div className="intro-top"><div className="intro-top-left"><button className="back-home-button" type="button" onClick={() => setScreen('home')} aria-label="Volver al inicio" title="Volver al inicio">←</button><Brand /></div><span className="privacy-tag"><i /> sin cuenta · sin rastreo</span></div><div className="intro-copy"><p className="eyebrow">Primer paso · identificar el mapa</p><h1>Tu ciudad,<br /><em>sin cobertura.</em></h1><p className="lead">Escribe ciudad, región y país en un solo campo. LLEGAMOS identificará el mapa disponible y preparará el radio que elijas para usarlo sin Internet.</p><div className="promise-list"><span><b>01</b> Escribe la zona</span><span><b>02</b> Identifica el mapa</span><span><b>03</b> Elige el radio y descarga</span></div></div><p className="intro-foot">La búsqueda se realiza localmente en el catálogo de mapas disponibles.</p></section>
+      <section className="setup-panel"><div className="setup-header"><button className="mobile-form-back" type="button" onClick={() => setScreen('home')} aria-label="Volver al inicio" title="Volver al inicio">←</button><div><p className="eyebrow">Nueva región offline</p><h2>¿Qué zona quieres descargar?</h2></div></div><div className="location-layout"><div className="location-form"><form className="region-search-card" onSubmit={event => { event.preventDefault(); identifyRegion(locationQuery, ''); }}><p className="manual-heading">Identifica tu mapa</p><label>Ciudad, estado, provincia, comunidad o país<input aria-label="Ciudad, estado, provincia, comunidad o país" value={locationQuery} onChange={event => setLocationQuery(event.target.value)} placeholder="Ej. Maracay, Aragua, Venezuela" /></label><button className="identify-button" type="submit" disabled={globalSearchStatus === 'searching'}>{globalSearchStatus === 'searching' ? 'Buscando en el mapa mundial…' : 'Identificar mapa'} <span>↗</span></button><button className="gps-secondary" type="button" onClick={locateMe}>Usar mi ubicación del dispositivo</button></form>{city && <div className="detected-city"><span className="city-pin large">•</span><span><small>{city.source === 'global' ? 'Mapa mundial identificado' : city.source === 'manual' ? 'Mapa identificado localmente' : 'Ciudad detectada por GPS'}</small><b>{city.name}, {city.community || city.province || city.country}</b></span><span className="verified">✓</span></div>}{(locationStatus === 'error' || globalSearchStatus === 'searching') && <p className="location-error">{manualError || locationDetail}</p>}<div className="radius-section"><div className="section-label"><span><b>Radio de cobertura</b><small>Cuánto espacio necesitará en el dispositivo</small></span><strong>{selectedRadius} km</strong></div><div className="radius-grid" role="radiogroup" aria-label="Radio de descarga">{RADIUS_OPTIONS.map(item => { const itemEstimate = estimate(item); return <button key={item} type="button" role="radio" aria-checked={selectedRadius === item} className={selectedRadius === item ? 'selected' : ''} onClick={() => setRadius(item)}><span className="radius-value"><b>{item}</b><small>km</small></span><span className="radius-size">{formatStorage(itemEstimate.size * 1000000)}</span></button>; })}</div></div><button className="download-button" disabled={!canDownload} onClick={confirmDownload}><span>{canDownload ? `Descargar mapa · ${selectedRadius} km` : 'Identifica primero una zona'}</span><span className="download-arrow">↓</span></button><p className="download-note">Necesita aproximadamente {formatStorage(selectedEstimate.size * 1000000)} para guardarse en este dispositivo.</p></div><CoverageMap {...{ city, selectedRadius, selectedEstimate }} /></div></section>
   </main>;
 }
 
@@ -724,7 +735,7 @@ function MapsScreen({ filteredRegions, mapQuery, setMapQuery, setScreen, openReg
 
 function RegionCard({ region, openRegion, simulateUpdate, setModal, isOffline }) { return <article className="region-card"><div className="region-card-map"><CoverageMap city={{ name: region.city, lat: region.lat, lon: region.lon }} selectedRadius={region.radius} selectedEstimate={estimate(region.radius)} compact /></div><div className="region-card-main"><div className="region-title"><span><p className="eyebrow">{region.imported ? 'Paquete local importado' : 'Región de transporte'}</p><h2>{region.city}</h2><small>{region.province}</small></span><span className={`ready-label ${region.status === 'Pausada' ? 'paused' : ''}`}><i /> {region.status === 'Pausada' ? 'pausada' : isOffline ? 'disponible offline' : region.status.toLowerCase()}</span></div><div className="region-facts"><span><small>Centro</small><b>{region.lat.toFixed(3)}, {region.lon.toFixed(3)}</b></span><span><small>Descargado</small><b>{formatDate(region.downloadedAt)}</b></span><span><small>Actualizado</small><b>{formatDate(region.updatedAt)}</b></span></div><div className="region-actions"><button className="open-action" onClick={() => openRegion(region)}>Abrir región <span>↗</span></button><button onClick={() => simulateUpdate(region)}>Actualizar</button><button onClick={() => setModal({ type: 'delete', region })}>Eliminar</button></div></div></article>; }
 
-function ConfirmModal({ title, children, close, confirm, confirmText, danger = false }) { return <div className="modal-backdrop" role="dialog" aria-modal="true"><form className="modal" onSubmit={event => { event.preventDefault(); confirm(); }}><button className="modal-close" type="button" onClick={close} aria-label="Cerrar">×</button><p className="eyebrow">Confirmación necesaria</p><h2>{title}</h2>{children}<div className="modal-actions"><button className="secondary-cta" type="button" onClick={close}>Cancelar</button><button type="submit" className={`primary-cta ${danger ? 'danger' : ''}`}>{confirmText} <span>↗</span></button></div></form></div>; }
+function ConfirmModal({ title, children, close, confirm, confirmText, danger = false, eyebrow = 'Confirmación necesaria' }) { return <div className="modal-backdrop" role="dialog" aria-modal="true"><form className="modal" onSubmit={event => { event.preventDefault(); confirm(); }}><button className="modal-close" type="button" onClick={close} aria-label="Cerrar">×</button><p className="eyebrow">{eyebrow}</p><h2>{title}</h2>{children}<div className="modal-actions"><button className="secondary-cta" type="button" onClick={close}>Cancelar</button><button type="submit" className={`primary-cta ${danger ? 'danger' : ''}`}>{confirmText} <span>↗</span></button></div></form></div>; }
 function ProgressOverlay({ value, label, onCancel, kind }) { return <div className="progress-backdrop"><div className="progress-box"><div className="progress-top"><span className="spinner" /><span>{kind === 'update' ? 'Actualización segura' : 'Descarga offline'}</span><b>{value}%</b></div><h2>{label}</h2><div className="progress-track"><span style={{ width: `${value}%` }} /></div><p>Se puede cancelar. La información existente permanece intacta.</p><button className="text-button" onClick={onCancel}>Pausar / cancelar</button></div></div>; }
 
 class AppErrorBoundary extends React.Component {

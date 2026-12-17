@@ -80,11 +80,15 @@ h1 em,h2 em { color:var(--coral); font-style:normal; }
 .section-label small { color:var(--muted); font-size:11px; margin-top:3px; }
 .section-label strong { color:var(--coral-dark); font-family:'Space Grotesk'; font-size:22px; }
 .radius-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:7px; }
-.radius-grid button { min-height:45px; display:flex; align-items:baseline; justify-content:center; gap:3px; background:transparent; border:1px solid var(--line); border-radius:8px; color:var(--ink-soft); font-size:13px; transition:.2s; }
+.radius-grid button { min-height:64px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; background:transparent; border:1px solid var(--line); border-radius:8px; color:var(--ink-soft); font-size:13px; transition:.2s; }
 .radius-grid button:hover { border-color:var(--coral); }
 .radius-grid button.selected { background:var(--ink); color:var(--white); border-color:var(--ink); }
 .radius-grid button small { font-size:9px; color:var(--muted); }
 .radius-grid button.selected small { color:#aabcb4; }
+.radius-value { display:flex; align-items:baseline; gap:3px; }
+.radius-value b { font-size:15px; }
+.radius-size { color:var(--muted); font-size:9px; white-space:nowrap; }
+.radius-grid button.selected .radius-size { color:#d5e0d9; }
 .radius-grid .custom { grid-column:span 2; font-size:12px; gap:7px; }
 .custom-input { display:flex; align-items:center; margin-top:9px; padding:0 12px; height:40px; border:1px solid var(--coral); background:var(--white); border-radius:8px; }
 .custom-input input { width:100%; border:0; outline:0; background:transparent; font-size:13px; }
@@ -94,6 +98,12 @@ h1 em,h2 em { color:var(--coral); font-style:normal; }
 .download-button:disabled { background:#d6ded7; color:#99a59f; cursor:not-allowed; }
 .download-arrow { font-size:22px; }
 .download-note { color:#8d9892; text-align:center; font-size:10px; margin:10px 0 12px; }
+.storage-location { display:grid; gap:10px; margin:17px 0 4px; padding:12px 13px; background:#edf2eb; border-left:3px solid var(--coral); border-radius:7px; }
+.storage-location span { display:block; min-width:0; }
+.storage-location small,.storage-location b { display:block; }
+.storage-location small { color:var(--muted); font-size:9px; margin-bottom:3px; }
+.storage-location b { font-size:10px; line-height:1.35; overflow-wrap:anywhere; }
+.storage-location-complete { margin-top:15px; }
 .text-button { color:var(--coral-dark); background:transparent; font-size:12px; padding:4px 0; }
 .text-button:hover { text-decoration:underline; }
 .import-row { text-align:center; margin-top:12px; }
